@@ -1,0 +1,492 @@
+"""Installation configuration, local credentials, and bounded model registration."""
+from __future__ import annotations
+
+import getpass
+import hashlib
+import json
+import os
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import tempfile
+import uuid
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from .paths import AppPaths
+from .resources import (
+    EXPECTED_POLICY,
+    ResourceSnapshot,
+    declared_component_bytes,
+    probe_resource_snapshot,
+    validate_model_resource_profile,
+)
+
+CONFIG_SCHEMA = "local-ai-arbiter-config-v1"
+SECRETS_SCHEMA = "local-ai-arbiter-secrets-v1"
+CREDENTIAL_SCHEMA = "local-ai-arbiter-client-credential-v1"
+ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}\Z")
+OPERATION = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
+SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+HEX_TOKEN = re.compile(r"[0-9a-f]{64}\Z")
+
+
+class ConfigurationError(RuntimeError):
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(code)
+
+
+def utc_now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def canonical_json(value: object) -> bytes:
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+
+
+def sha256_bytes(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+
+def _resolve_existing_non_reparse(path: Path, code: str) -> Path:
+    candidate = Path(os.path.abspath(path.expanduser()))
+    current = Path(candidate.anchor) if candidate.anchor else Path()
+    parts = candidate.parts[1:] if candidate.anchor else candidate.parts
+    for part in parts:
+        current /= part
+        try:
+            info = os.lstat(current)
+        except OSError:
+            raise ConfigurationError(code) from None
+        attributes = int(getattr(info, "st_file_attributes", 0))
+        if stat.S_ISLNK(info.st_mode) or attributes & _REPARSE_POINT:
+            raise ConfigurationError(code)
+    try:
+        return candidate.resolve(strict=True)
+    except OSError:
+        raise ConfigurationError(code) from None
+
+
+def file_record(path: Path, *, role: str | None = None) -> dict[str, Any]:
+    resolved = _resolve_existing_non_reparse(path, "artifact_path_invalid")
+    if not resolved.is_file():
+        raise ConfigurationError("artifact_path_invalid")
+    raw = resolved.read_bytes()
+    record: dict[str, Any] = {"path": str(resolved), "bytes": len(raw), "sha256": sha256_bytes(raw)}
+    if role is not None:
+        if not OPERATION.fullmatch(role):
+            raise ConfigurationError("artifact_role_invalid")
+        record["role"] = role
+    return record
+
+
+def _atomic_write(path: Path, value: object, *, private: bool = False) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = canonical_json(value)
+    fd, temporary = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    temp_path = Path(temporary)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if private:
+            harden_private_file(temp_path)
+        os.replace(temp_path, path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+def harden_private_file(path: Path) -> None:
+    if os.name != "nt":
+        path.chmod(0o600)
+        return
+    account = os.environ.get("USERDOMAIN")
+    username = os.environ.get("USERNAME") or getpass.getuser()
+    principal = f"{account}\\{username}" if account and username else username
+    completed = subprocess.run(
+        ["icacls", str(path), "/inheritance:r", "/grant:r", f"{principal}:F"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise ConfigurationError("private_acl_hardening_failed")
+
+
+def default_config() -> dict[str, Any]:
+    return {
+        "schema_version": CONFIG_SCHEMA,
+        "api": {"host": "127.0.0.1", "public_port": 43113, "owner_port": 43110},
+        "queue": {
+            "max_pending": 32,
+            "max_pending_per_client": 4,
+            "max_wait_seconds": 1800,
+            "approval_timeout_seconds": 120,
+            "result_ttl_seconds": 600,
+            "max_cached_results": 32,
+        },
+        "approval": {"mode": "manual"},
+        "models": {},
+        "clients": {},
+    }
+
+
+def default_secrets() -> dict[str, Any]:
+    return {
+        "schema_version": SECRETS_SCHEMA,
+        "owner_token": secrets.token_hex(32),
+        "client_credentials": {},
+    }
+
+
+def governance_for_snapshot(snapshot: ResourceSnapshot | None = None) -> dict[str, Any]:
+    observed = snapshot or probe_resource_snapshot()
+    total_vram = observed.total_vram_bytes if isinstance(observed.total_vram_bytes, int) and observed.total_vram_bytes > 0 else 1
+    gpu_name = observed.gpu_name if isinstance(observed.gpu_name, str) and observed.gpu_name else "not-detected"
+    return {
+        "profile_version": "1.0.0",
+        "baseline_evidence": {
+            "path": "runtime-probe",
+            "sha256": "0" * 64,
+            "captured_at": utc_now(),
+        },
+        "host_capacity": {
+            "logical_processors": max(1, int(observed.logical_processors or 1)),
+            "total_ram_bytes": max(1, int(observed.total_ram_bytes or 1)),
+            "total_vram_bytes": total_vram,
+            "gpu_name": gpu_name,
+        },
+        "policy": EXPECTED_POLICY,
+    }
+
+
+def _bounded_int(value: Any, minimum: int, maximum: int, code: str) -> int:
+    if type(value) is not int or not minimum <= value <= maximum:
+        raise ConfigurationError(code)
+    return value
+
+
+def _identity(value: Any, code: str) -> str:
+    if not isinstance(value, str) or ID.fullmatch(value) is None:
+        raise ConfigurationError(code)
+    return value
+
+
+def _file_identity(record: Any, *, role_required: bool = False) -> dict[str, Any]:
+    if not isinstance(record, dict):
+        raise ConfigurationError("artifact_record_invalid")
+    expected = {"path", "bytes", "sha256", "role"} if role_required else {"path", "bytes", "sha256"}
+    if set(record) != expected:
+        raise ConfigurationError("artifact_record_invalid")
+    path = Path(record["path"])
+    if not path.is_absolute():
+        raise ConfigurationError("artifact_path_invalid")
+    path = _resolve_existing_non_reparse(path, "artifact_path_invalid")
+    if not path.is_file():
+        raise ConfigurationError("artifact_path_invalid")
+    if type(record["bytes"]) is not int or record["bytes"] < 1 or SHA256.fullmatch(str(record["sha256"])) is None:
+        raise ConfigurationError("artifact_identity_invalid")
+    raw = path.read_bytes()
+    if len(raw) != record["bytes"] or sha256_bytes(raw) != record["sha256"]:
+        raise ConfigurationError("artifact_identity_changed")
+    if role_required and (not isinstance(record["role"], str) or OPERATION.fullmatch(record["role"]) is None):
+        raise ConfigurationError("artifact_role_invalid")
+    return record
+
+
+def validate_config(value: Any, *, snapshot: ResourceSnapshot | None = None) -> dict[str, Any]:
+    if not isinstance(value, dict) or set(value) != {"schema_version", "api", "queue", "approval", "models", "clients"}:
+        raise ConfigurationError("config_shape_invalid")
+    if value["schema_version"] != CONFIG_SCHEMA:
+        raise ConfigurationError("config_schema_invalid")
+    api = value["api"]
+    if not isinstance(api, dict) or set(api) != {"host", "public_port", "owner_port"} or api["host"] != "127.0.0.1":
+        raise ConfigurationError("api_config_invalid")
+    for field in ("public_port", "owner_port"):
+        _bounded_int(api[field], 1024, 65535, "api_port_invalid")
+    if api["public_port"] == api["owner_port"]:
+        raise ConfigurationError("api_ports_must_differ")
+    queue = value["queue"]
+    expected_queue = {"max_pending", "max_pending_per_client", "max_wait_seconds", "approval_timeout_seconds", "result_ttl_seconds", "max_cached_results"}
+    if not isinstance(queue, dict) or set(queue) != expected_queue:
+        raise ConfigurationError("queue_config_invalid")
+    maximum = _bounded_int(queue["max_pending"], 1, 1024, "queue_limit_invalid")
+    per_client = _bounded_int(queue["max_pending_per_client"], 1, maximum, "queue_limit_invalid")
+    if per_client > maximum:
+        raise ConfigurationError("queue_limit_invalid")
+    _bounded_int(queue["max_wait_seconds"], 1, 86400, "queue_timeout_invalid")
+    _bounded_int(queue["approval_timeout_seconds"], 1, 600, "approval_timeout_invalid")
+    _bounded_int(queue["result_ttl_seconds"], 1, 86400, "result_ttl_invalid")
+    _bounded_int(queue["max_cached_results"], 1, 1024, "result_cache_limit_invalid")
+    approval = value["approval"]
+    if not isinstance(approval, dict) or set(approval) != {"mode"} or approval["mode"] not in {"manual", "automatic"}:
+        raise ConfigurationError("approval_config_invalid")
+    models = value["models"]
+    clients = value["clients"]
+    if not isinstance(models, dict) or len(models) > 256 or not isinstance(clients, dict) or len(clients) > 256:
+        raise ConfigurationError("catalog_invalid")
+    governance = governance_for_snapshot(snapshot)
+    for model_id, model in models.items():
+        _identity(model_id, "model_id_invalid")
+        if not isinstance(model, dict) or model.get("model_id") != model_id:
+            raise ConfigurationError("model_record_invalid")
+        required = {"model_id", "display_name", "adapter", "device", "python", "operations", "threads", "timeout_seconds", "worker_script", "artifacts", "runtime_package_markers", "resource_profile"}
+        allowed = required | {"runtime_site_packages"}
+        if not required.issubset(model) or not set(model).issubset(allowed):
+            raise ConfigurationError("model_record_invalid")
+        if not isinstance(model["display_name"], str) or not model["display_name"].strip() or len(model["display_name"]) > 128:
+            raise ConfigurationError("model_display_name_invalid")
+        if model["adapter"] != "registered_python" or model["device"] not in {"cpu", "cuda"}:
+            raise ConfigurationError("model_runtime_invalid")
+        python = Path(model["python"])
+        if not python.is_absolute() or not python.is_file():
+            raise ConfigurationError("model_python_invalid")
+        operations = model["operations"]
+        if not isinstance(operations, list) or not 1 <= len(operations) <= 16 or len(set(operations)) != len(operations) or any(not isinstance(x, str) or OPERATION.fullmatch(x) is None for x in operations):
+            raise ConfigurationError("model_operations_invalid")
+        _file_identity(model["worker_script"])
+        artifacts = model["artifacts"]
+        if not isinstance(artifacts, list) or not artifacts or len(artifacts) > 32:
+            raise ConfigurationError("model_artifacts_invalid")
+        roles: set[str] = set()
+        for artifact in artifacts:
+            _file_identity(artifact, role_required=True)
+            if artifact["role"] in roles:
+                raise ConfigurationError("model_artifact_role_duplicate")
+            roles.add(artifact["role"])
+        markers = model["runtime_package_markers"]
+        if not isinstance(markers, list) or len(markers) > 64:
+            raise ConfigurationError("runtime_markers_invalid")
+        for marker in markers:
+            _file_identity(marker)
+        packages = model.get("runtime_site_packages")
+        if packages is not None and (not isinstance(packages, str) or not Path(packages).is_absolute() or not Path(packages).is_dir()):
+            raise ConfigurationError("runtime_site_packages_invalid")
+        try:
+            validate_model_resource_profile(model, governance)
+        except Exception as exc:
+            raise ConfigurationError(str(exc)) from None
+    for client_id, client in clients.items():
+        _identity(client_id, "client_id_invalid")
+        if not isinstance(client, dict) or set(client) != {"display_name", "credential_ref", "allowed_models", "allowed_operations", "active"}:
+            raise ConfigurationError("client_record_invalid")
+        if not isinstance(client["display_name"], str) or not client["display_name"].strip() or len(client["display_name"]) > 128:
+            raise ConfigurationError("client_display_name_invalid")
+        if not isinstance(client["credential_ref"], str) or not client["credential_ref"].startswith("local-ai-arbiter-client-v1:"):
+            raise ConfigurationError("client_credential_ref_invalid")
+        if type(client["active"]) is not bool:
+            raise ConfigurationError("client_active_invalid")
+        allowed_models = client["allowed_models"]
+        allowed_operations = client["allowed_operations"]
+        if not isinstance(allowed_models, list) or not allowed_models or len(set(allowed_models)) != len(allowed_models) or any(x not in models for x in allowed_models):
+            raise ConfigurationError("client_model_scope_invalid")
+        available_operations = {op for model_id in allowed_models for op in models[model_id]["operations"]}
+        if not isinstance(allowed_operations, list) or not allowed_operations or len(set(allowed_operations)) != len(allowed_operations) or any(op not in available_operations for op in allowed_operations):
+            raise ConfigurationError("client_operation_scope_invalid")
+    return value
+
+
+def validate_secrets(value: Any, config: Mapping[str, Any]) -> dict[str, Any]:
+    if not isinstance(value, dict) or set(value) != {"schema_version", "owner_token", "client_credentials"} or value.get("schema_version") != SECRETS_SCHEMA:
+        raise ConfigurationError("secrets_shape_invalid")
+    owner = value["owner_token"]
+    records = value["client_credentials"]
+    if not isinstance(owner, str) or HEX_TOKEN.fullmatch(owner) is None or not isinstance(records, dict):
+        raise ConfigurationError("secrets_invalid")
+    active_refs = {record["credential_ref"]: client_id for client_id, record in config["clients"].items() if record["active"]}
+    if set(records) != set(active_refs):
+        raise ConfigurationError("credential_set_mismatch")
+    tokens = []
+    for reference, record in records.items():
+        if not isinstance(record, dict) or set(record) != {"client_id", "token"} or record["client_id"] != active_refs[reference] or not isinstance(record["token"], str) or HEX_TOKEN.fullmatch(record["token"]) is None:
+            raise ConfigurationError("credential_record_invalid")
+        tokens.append(record["token"])
+    if len(tokens) != len(set(tokens)) or owner in tokens:
+        raise ConfigurationError("credential_collision")
+    return value
+
+
+def load_installation(paths: AppPaths) -> tuple[dict[str, Any], dict[str, Any]]:
+    try:
+        config = json.loads(paths.config.read_text(encoding="utf-8-sig"))
+        secrets_value = json.loads(paths.secrets.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        raise ConfigurationError("installation_not_initialized") from None
+    validate_config(config)
+    validate_secrets(secrets_value, config)
+    return config, secrets_value
+
+
+def initialize(paths: AppPaths) -> dict[str, Any]:
+    if paths.home.exists() and any(paths.home.iterdir()):
+        raise ConfigurationError("installation_already_exists")
+    paths.ensure_directories()
+    config = default_config()
+    secrets_value = default_secrets()
+    _atomic_write(paths.config, config)
+    _atomic_write(paths.secrets, secrets_value, private=True)
+    installation = {
+        "schema_version": "local-ai-arbiter-installation-v1",
+        "created_at_utc": utc_now(),
+        "config": str(paths.config),
+        "state": str(paths.state),
+        "credentials": str(paths.credentials),
+        "catalog_empty": True,
+    }
+    _atomic_write(paths.home / "installation.json", installation)
+    return installation
+
+
+def _resolve_declaration_path(base: Path, value: Any, code: str) -> Path:
+    if not isinstance(value, str) or not value:
+        raise ConfigurationError(code)
+    candidate = Path(value).expanduser()
+    if not candidate.is_absolute():
+        candidate = base / candidate
+    return _resolve_existing_non_reparse(candidate, code)
+
+
+def add_model(paths: AppPaths, declaration_path: Path) -> dict[str, Any]:
+    config, secrets_value = load_installation(paths)
+    declaration_path = _resolve_existing_non_reparse(declaration_path, "model_declaration_invalid")
+    declaration = json.loads(declaration_path.read_text(encoding="utf-8-sig"))
+    if not isinstance(declaration, dict):
+        raise ConfigurationError("model_declaration_invalid")
+    model_id = _identity(declaration.get("model_id"), "model_id_invalid")
+    if model_id in config["models"]:
+        raise ConfigurationError("model_already_exists")
+    operations = declaration.get("operations")
+    if not isinstance(operations, list) or not operations:
+        raise ConfigurationError("model_operations_invalid")
+    worker_path = _resolve_declaration_path(declaration_path.parent, declaration.get("worker_script"), "worker_script_invalid")
+    worker = file_record(worker_path)
+    artifacts: list[dict[str, Any]] = []
+    source_artifacts = declaration.get("artifacts", [{"path": str(worker_path), "role": "worker"}])
+    if not isinstance(source_artifacts, list):
+        raise ConfigurationError("model_artifacts_invalid")
+    for item in source_artifacts:
+        if not isinstance(item, dict):
+            raise ConfigurationError("model_artifacts_invalid")
+        artifacts.append(file_record(_resolve_declaration_path(declaration_path.parent, item.get("path"), "artifact_path_invalid"), role=item.get("role")))
+    markers: list[dict[str, Any]] = []
+    for value in declaration.get("runtime_package_markers", []):
+        markers.append(file_record(_resolve_declaration_path(declaration_path.parent, value, "runtime_marker_invalid")))
+    device = declaration.get("device", "cpu")
+    python_value = declaration.get("python", sys.executable)
+    python_path = _resolve_declaration_path(declaration_path.parent, python_value, "model_python_invalid")
+    profile = dict(declaration.get("resource_profile") or {})
+    profile.setdefault("profile_version", "1.0.0")
+    profile.setdefault("profile_revision", "1.0.0")
+    profile.setdefault("execution_unit", f"{model_id}:{'+'.join(str(item) for item in operations)}")
+    profile.setdefault("basis", "operator_declared_capacity_envelope")
+    profile.setdefault("measurement_status", "unmeasured")
+    profile.setdefault("cpu_threads", 1)
+    profile.setdefault("max_cpu_threads", 1)
+    profile.setdefault("startup_deadline_seconds", 30)
+    profile.setdefault("execution_timeout_seconds", 300)
+    profile.setdefault("ram_budget_bytes", 1024 * 1024 * 1024)
+    profile.setdefault("job_memory_limit_bytes", profile["ram_budget_bytes"])
+    profile.setdefault("minimum_free_ram_bytes", 2 * 1024 * 1024 * 1024)
+    profile.setdefault("minimum_free_ram_enforcement", "queue_until_minimum_free_ram")
+    profile.setdefault("gpu_required", device == "cuda")
+    profile.setdefault("vram_budget_bytes", 1024 * 1024 * 1024 if device == "cuda" else 0)
+    profile.setdefault("minimum_free_vram_bytes", profile["vram_budget_bytes"] if device == "cuda" else 0)
+    profile.setdefault("ram_enforcement", "windows_job_object_hard_limit")
+    profile.setdefault("vram_enforcement", "queue_until_minimum_free_vram" if device == "cuda" else "preflight_total_capacity_gate_only")
+    profile.setdefault("live_peak_measurement_required", True)
+    profile.setdefault("production_activation_allowed", False)
+    model = {
+        "model_id": model_id,
+        "display_name": declaration.get("display_name", model_id),
+        "adapter": "registered_python",
+        "device": device,
+        "python": str(python_path),
+        "operations": operations,
+        "threads": profile["cpu_threads"],
+        "timeout_seconds": profile["execution_timeout_seconds"],
+        "worker_script": worker,
+        "artifacts": artifacts,
+        "runtime_package_markers": markers,
+        "resource_profile": profile,
+    }
+    packages = declaration.get("runtime_site_packages")
+    if packages is not None:
+        model["runtime_site_packages"] = str(_resolve_declaration_path(declaration_path.parent, packages, "runtime_site_packages_invalid"))
+    profile["declared_component_bytes"] = declared_component_bytes(model)
+    config["models"][model_id] = model
+    validate_config(config)
+    validate_secrets(secrets_value, config)
+    _atomic_write(paths.config, config)
+    return model
+
+
+def add_client(paths: AppPaths, *, client_id: str, display_name: str, model_id: str, operation: str) -> dict[str, Any]:
+    config, secrets_value = load_installation(paths)
+    client_id = _identity(client_id, "client_id_invalid")
+    if client_id in config["clients"]:
+        raise ConfigurationError("client_already_exists")
+    if model_id not in config["models"] or operation not in config["models"][model_id]["operations"]:
+        raise ConfigurationError("client_binding_invalid")
+    reference = "local-ai-arbiter-client-v1:" + str(uuid.uuid4())
+    token = secrets.token_hex(32)
+    config["clients"][client_id] = {
+        "display_name": display_name,
+        "credential_ref": reference,
+        "allowed_models": [model_id],
+        "allowed_operations": [operation],
+        "active": True,
+    }
+    secrets_value["client_credentials"][reference] = {"client_id": client_id, "token": token}
+    validate_config(config)
+    validate_secrets(secrets_value, config)
+    credential = {
+        "schema_version": CREDENTIAL_SCHEMA,
+        "credential_ref": reference,
+        "client_id": client_id,
+        "token": token,
+        "endpoint": f"http://127.0.0.1:{config['api']['public_port']}",
+    }
+    credential_path = paths.credentials / f"{client_id}.json"
+    _atomic_write(paths.config, config)
+    _atomic_write(paths.secrets, secrets_value, private=True)
+    _atomic_write(credential_path, credential, private=True)
+    return {"client_id": client_id, "credential_ref": reference, "credential_file": str(credential_path)}
+
+
+def disable_client(paths: AppPaths, client_id: str) -> dict[str, Any]:
+    config, secrets_value = load_installation(paths)
+    client = config["clients"].get(client_id)
+    if not isinstance(client, dict):
+        raise ConfigurationError("client_not_found")
+    reference = client["credential_ref"]
+    client["active"] = False
+    secrets_value["client_credentials"].pop(reference, None)
+    validate_config(config)
+    validate_secrets(secrets_value, config)
+    _atomic_write(paths.config, config)
+    _atomic_write(paths.secrets, secrets_value, private=True)
+    return {"client_id": client_id, "active": False}
+
+
+def read_credential_file(path: Path) -> dict[str, str]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        raise ConfigurationError("credential_file_unavailable") from None
+    if not isinstance(value, dict) or value.get("schema_version") != CREDENTIAL_SCHEMA:
+        raise ConfigurationError("credential_file_invalid")
+    if not isinstance(value.get("client_id"), str) or not isinstance(value.get("token"), str) or not isinstance(value.get("credential_ref"), str):
+        raise ConfigurationError("credential_file_invalid")
+    result = {"client_id": value["client_id"], "token": value["token"]}
+    if isinstance(value.get("endpoint"), str):
+        result["endpoint"] = value["endpoint"]
+    return result

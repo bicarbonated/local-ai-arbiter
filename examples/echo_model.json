@@ -1,0 +1,24 @@
+{
+  "model_id": "echo-model",
+  "display_name": "Echo model",
+  "device": "cpu",
+  "operations": ["echo"],
+  "worker_script": "echo_worker.py",
+  "resource_profile": {
+    "cpu_threads": 1,
+    "max_cpu_threads": 1,
+    "startup_deadline_seconds": 30,
+    "execution_timeout_seconds": 120,
+    "ram_budget_bytes": 536870912,
+    "job_memory_limit_bytes": 536870912,
+    "minimum_free_ram_bytes": 1073741824,
+    "minimum_free_ram_enforcement": "queue_until_minimum_free_ram",
+    "gpu_required": false,
+    "vram_budget_bytes": 0,
+    "minimum_free_vram_bytes": 0,
+    "ram_enforcement": "windows_job_object_hard_limit",
+    "vram_enforcement": "preflight_total_capacity_gate_only",
+    "live_peak_measurement_required": true,
+    "production_activation_allowed": false
+  }
+}

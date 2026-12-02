@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "local-ai-arbiter"
+version = "0.1.0"
+description = "A Windows-first, durable FIFO coordinator for scarce local AI resources"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Omri Weil" }]
+keywords = ["local-ai", "resource-coordination", "fifo", "windows", "job-objects"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Win32 (MS Windows)",
+  "Intended Audience :: Developers",
+  "Operating System :: Microsoft :: Windows :: Windows 11",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: System :: Systems Administration",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/bicarbonated/local-ai-arbiter"
+Documentation = "https://github.com/bicarbonated/local-ai-arbiter#readme"
+Repository = "https://github.com/bicarbonated/local-ai-arbiter"
+Changelog = "https://github.com/bicarbonated/local-ai-arbiter/blob/main/CHANGELOG.md"
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "build>=1.2", "ruff>=0.14", "twine>=6.0"]
+
+[project.scripts]
+local-ai-arbiter = "cai_runtime.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["cai_runtime*"]
+
+[tool.setuptools.package-data]
+cai_runtime = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP"]

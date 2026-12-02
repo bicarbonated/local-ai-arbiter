@@ -1,0 +1,363 @@
+"""Collision-free dispatcher for registered local worker processes."""
+from __future__ import annotations
+
+import copy
+import hashlib
+import secrets
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .configuration import canonical_json, governance_for_snapshot, load_installation
+from .paths import AppPaths
+from .process import WorkerTree
+from .queue import TERMINAL, Queue, QueueError
+from .resources import ResourceError, check_resource_availability, probe_resource_snapshot
+
+VERSION = "0.1.0"
+PROTOCOL = "client-queue/1"
+JOB_PREFIX = "Local\\LocalAIArbiter-"
+
+
+class CoordinatorError(RuntimeError):
+    def __init__(self, code: str, *, status: int = 400):
+        self.code = code
+        self.status = status
+        super().__init__(code)
+
+
+@dataclass
+class _ResultEntry:
+    value: dict[str, Any]
+    stored_at: float
+
+
+class Coordinator:
+    def __init__(self, paths: AppPaths):
+        self.paths = paths
+        self.config, self.secrets = load_installation(paths)
+        queue_cfg = self.config["queue"]
+        self.queue = Queue(
+            paths.state / "queue.sqlite3",
+            max_pending=queue_cfg["max_pending"],
+            per_client=queue_cfg["max_pending_per_client"],
+            queue_timeout=queue_cfg["max_wait_seconds"],
+            approval_timeout=queue_cfg["approval_timeout_seconds"],
+        )
+        self.queue.recover_after_exclusive_lock()
+        self.queue.invalidate_cached_results_after_restart()
+        self.worker = WorkerTree(Path(__file__).resolve().parent / "worker_bootstrap.py")
+        self.contract_digest = hashlib.sha256(canonical_json(self.config)).hexdigest()
+        self.payloads: dict[str, dict[str, Any]] = {}
+        self.results: dict[str, _ResultEntry] = {}
+        self.pending_nonces: dict[str, str] = {}
+        self.stop_event = threading.Event()
+        self.wake = threading.Event()
+        self.thread: threading.Thread | None = None
+        self._lock = threading.RLock()
+
+    def start(self) -> None:
+        if self.thread is not None and self.thread.is_alive():
+            return
+        self.stop_event.clear()
+        self.thread = threading.Thread(target=self._dispatch_loop, name="LocalAIArbiterDispatcher", daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        self.stop_event.set()
+        self.wake.set()
+        self.worker.force_eject()
+        if self.thread is not None:
+            self.thread.join(timeout=15)
+
+    def authenticate_client(self, client_id: str | None, token: str | None) -> bool:
+        if not isinstance(client_id, str) or not isinstance(token, str):
+            return False
+        record = self.config["clients"].get(client_id)
+        if not isinstance(record, dict) or record.get("active") is not True:
+            return False
+        secret = self.secrets["client_credentials"].get(record["credential_ref"])
+        return isinstance(secret, dict) and secret.get("client_id") == client_id and secrets.compare_digest(str(secret.get("token", "")), token)
+
+    def authenticate_owner(self, token: str | None) -> bool:
+        return isinstance(token, str) and secrets.compare_digest(self.secrets["owner_token"], token)
+
+    def _client_policy(self, client_id: str) -> dict[str, Any]:
+        record = self.config["clients"].get(client_id)
+        if not isinstance(record, dict) or record.get("active") is not True:
+            raise CoordinatorError("client_not_authorized", status=403)
+        return record
+
+    @staticmethod
+    def _bounded_payload(payload: Any) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise CoordinatorError("payload_must_be_object")
+        try:
+            raw = canonical_json(payload)
+        except (TypeError, ValueError):
+            raise CoordinatorError("payload_not_json_serializable") from None
+        if len(raw) > 2 * 1024 * 1024:
+            raise CoordinatorError("payload_too_large", status=413)
+        return payload
+
+    def submit(self, client_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        policy = self._client_policy(client_id)
+        if not isinstance(body, dict) or set(body) != {"request_id", "model_id", "operation", "payload", "admission_mode"}:
+            raise CoordinatorError("request_shape_invalid")
+        if body["admission_mode"] != "queue":
+            raise CoordinatorError("unsupported_admission_mode")
+        model_id = body["model_id"]
+        operation = body["operation"]
+        request_id = body["request_id"]
+        if model_id not in policy["allowed_models"] or operation not in policy["allowed_operations"]:
+            raise CoordinatorError("request_not_authorized", status=403)
+        model = self.config["models"].get(model_id)
+        if not isinstance(model, dict) or operation not in model["operations"]:
+            raise CoordinatorError("model_or_operation_not_found", status=404)
+        payload = self._bounded_payload(body["payload"])
+        payload_digest = hashlib.sha256(canonical_json(payload)).hexdigest()
+        fingerprint = hashlib.sha256(canonical_json({"model_id": model_id, "operation": operation, "admission_mode": "queue", "payload": payload})).hexdigest()
+        binding_digest = hashlib.sha256(canonical_json({"client_id": client_id, "model_id": model_id, "operation": operation})).hexdigest()
+        try:
+            row, created = self.queue.enqueue(
+                client_id=client_id,
+                request_id=request_id,
+                model_id=model_id,
+                operation=operation,
+                payload_digest=payload_digest,
+                contract_digest=self.contract_digest,
+                admission_mode="queue",
+                idempotency_protocol=PROTOCOL,
+                request_fingerprint=fingerprint,
+                execution_binding_digest=binding_digest,
+                tuple_authorization_revision=hashlib.sha256(canonical_json(policy)).hexdigest(),
+                registry_revision=0,
+            )
+        except QueueError as exc:
+            status = 409 if exc.code == "idempotency_conflict" else 429 if exc.code in {"queue_full", "client_queue_full"} else 400
+            raise CoordinatorError(exc.code, status=status) from None
+        if created:
+            with self._lock:
+                self.payloads[row["ticket"]] = copy.deepcopy(payload)
+            self.wake.set()
+        return self.status(client_id, row["ticket"])
+
+    def lookup(self, client_id: str, request_id: str) -> dict[str, Any]:
+        try:
+            row = self.queue.get_by_request_id(client_id, request_id)
+        except QueueError as exc:
+            raise CoordinatorError(exc.code, status=404 if exc.code == "not_found" else 400) from None
+        return self._decorate(row)
+
+    def status(self, client_id: str, ticket: str) -> dict[str, Any]:
+        try:
+            row = self.queue.get(ticket, client_id)
+        except QueueError as exc:
+            raise CoordinatorError(exc.code, status=404 if exc.code == "not_found" else 400) from None
+        return self._decorate(row)
+
+    def wait_status(self, client_id: str, ticket: str, *, after_revision: int, timeout_seconds: float) -> dict[str, Any]:
+        current = self.status(client_id, ticket)
+        if current.get("status_revision", 0) > after_revision or current["terminal"]:
+            return current
+        generation = self.queue.change_generation()
+        self.queue.wait_for_change(generation, min(5.0, max(0.0, float(timeout_seconds))))
+        current = self.status(client_id, ticket)
+        current["wait_timed_out"] = current.get("status_revision", 0) <= after_revision and not current["terminal"]
+        return current
+
+    def cancel(self, client_id: str, ticket: str) -> dict[str, Any]:
+        try:
+            self.queue.cancel(client_id, ticket)
+        except QueueError as exc:
+            raise CoordinatorError(exc.code, status=404 if exc.code == "not_found" else 400) from None
+        self.wake.set()
+        return self.status(client_id, ticket)
+
+    def approve(self, ticket: str, approved: bool) -> dict[str, Any]:
+        with self._lock:
+            nonce = self.pending_nonces.get(ticket)
+        if nonce is None:
+            raise CoordinatorError("approval_not_pending", status=409)
+        try:
+            launching = self.queue.decide_from_owner_ui(ticket, nonce, approved)
+        except QueueError as exc:
+            raise CoordinatorError(exc.code, status=409) from None
+        with self._lock:
+            self.pending_nonces.pop(ticket, None)
+        self.wake.set()
+        return {"ok": True, "ticket": ticket, "decision": "approved" if launching else "denied"}
+
+    def force_eject(self, ticket: str) -> dict[str, Any]:
+        try:
+            row = self.queue.request_force_eject(ticket)
+        except QueueError as exc:
+            raise CoordinatorError(exc.code, status=409) from None
+        stopped = self.worker.force_eject(expected_job_name=row.get("job_name"))
+        self.wake.set()
+        return {"ok": stopped, "ticket": ticket, "reason_code": "force_eject_requested" if stopped else "worker_not_active"}
+
+    def _decorate(self, row: dict[str, Any]) -> dict[str, Any]:
+        result = copy.deepcopy(row)
+        result["terminal"] = result.get("state") in TERMINAL
+        self._expire_results()
+        entry = self.results.get(result.get("ticket"))
+        if entry is not None and result.get("state") == "completed":
+            result["result_available"] = True
+            result["result"] = copy.deepcopy(entry.value)
+        else:
+            result["result_available"] = False
+            result.pop("result", None)
+        return result
+
+    def _expire_results(self) -> None:
+        ttl = self.config["queue"]["result_ttl_seconds"]
+        maximum = self.config["queue"]["max_cached_results"]
+        now = time.monotonic()
+        with self._lock:
+            expired = [ticket for ticket, entry in self.results.items() if now - entry.stored_at >= ttl]
+            for ticket in expired:
+                self.results.pop(ticket, None)
+                try:
+                    self.queue.set_result_available(ticket, False, reason="result_cache_expired")
+                except Exception:
+                    pass
+            while len(self.results) > maximum:
+                oldest = min(self.results, key=lambda key: self.results[key].stored_at)
+                self.results.pop(oldest, None)
+                try:
+                    self.queue.set_result_available(oldest, False, reason="result_cache_evicted")
+                except Exception:
+                    pass
+
+    def service_liveness(self) -> dict[str, Any]:
+        return {"ok": True, "service": "local-ai-arbiter", "version": VERSION, "dimension": "service_liveness", "model_loaded_by_health": False}
+
+    def dispatcher_readiness(self) -> dict[str, Any]:
+        active = self.queue.active()
+        blocked = active is not None and active.get("state") == "blocked_recovery"
+        alive = self.thread is not None and self.thread.is_alive()
+        return {"ok": bool(alive and not blocked), "service": "local-ai-arbiter", "version": VERSION, "dimension": "dispatcher_readiness", "dispatcher_thread_alive": alive, "lifecycle_holder": self.queue.lifecycle_holder(), "blocked_recovery": blocked, "model_loaded_by_check": False}
+
+    def onboarding_protocol(self) -> dict[str, Any]:
+        return {"ok": True, "service": "local-ai-arbiter", "version": VERSION, "registration": "local_owner_cli", "request_api": {"supported_protocols": [PROTOCOL], "capabilities": ["request_lookup_v1", "request_fingerprint_v1", "status_revision_v1", "observational_wait_v1"]}}
+
+    def model_catalog(self) -> dict[str, Any]:
+        models = []
+        for model_id, model in sorted(self.config["models"].items()):
+            models.append({"model_id": model_id, "display_name": model["display_name"], "operations": list(model["operations"]), "device": model["device"], "adapter": model["adapter"]})
+        return {"ok": True, "models": models}
+
+    def owner_status(self) -> dict[str, Any]:
+        return {"ok": True, "service": self.service_liveness(), "readiness": self.dispatcher_readiness(), "queue": self.queue.snapshot(), "models": len(self.config["models"]), "clients": len(self.config["clients"]), "approval_mode": self.config["approval"]["mode"]}
+
+    def _capacity_ready(self, model: dict[str, Any]) -> tuple[bool, str | None]:
+        snapshot = probe_resource_snapshot()
+        try:
+            check_resource_availability(model, governance_for_snapshot(snapshot), snapshot)
+        except ResourceError as exc:
+            return False, str(exc)
+        profile = model["resource_profile"]
+        if profile.get("minimum_free_ram_enforcement") == "queue_until_minimum_free_ram" and snapshot.available_ram_bytes < profile["minimum_free_ram_bytes"]:
+            return False, "insufficient_free_ram"
+        if profile["gpu_required"] and profile["vram_enforcement"] == "queue_until_minimum_free_vram":
+            if snapshot.free_vram_bytes is None or snapshot.free_vram_bytes < profile["minimum_free_vram_bytes"]:
+                return False, "insufficient_free_vram"
+        return True, None
+
+    def _dispatch_loop(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                self._expire_results()
+                active = self.queue.active()
+                if active is not None:
+                    if active["state"] == "awaiting_approval":
+                        expired = self.queue.expire_awaiting_approval()
+                        if active["ticket"] in expired:
+                            with self._lock:
+                                self.pending_nonces.pop(active["ticket"], None)
+                                self.payloads.pop(active["ticket"], None)
+                            continue
+                    if active["state"] == "launching":
+                        self._run_active(active)
+                        continue
+                    self.wake.wait(0.25)
+                    self.wake.clear()
+                    continue
+                head = self.queue.peek_next()
+                if head is None:
+                    self.wake.wait(0.5)
+                    self.wake.clear()
+                    continue
+                model = self.config["models"].get(head["model_id"])
+                if not isinstance(model, dict):
+                    claimed = self.queue.claim_next(frozenset({head["ticket"]}), expected_head_ticket=head["ticket"], require_expected_head=True)
+                    if claimed is not None:
+                        self.queue.finish(claimed["ticket"], state="failed", reason="model_configuration_missing", process_tree_empty=True)
+                    continue
+                ready, reason = self._capacity_ready(model)
+                if not ready:
+                    self.queue.mark_queued_wait(head["ticket"], reason=reason or "resource_capacity_unavailable")
+                    self.wake.wait(1.0)
+                    self.wake.clear()
+                    continue
+                if self.config["approval"]["mode"] == "automatic":
+                    self.queue.claim_next(frozenset({head["ticket"]}), expected_head_ticket=head["ticket"], require_expected_head=True)
+                else:
+                    claimed = self.queue.claim_next(expected_head_ticket=head["ticket"], require_expected_head=True)
+                    if claimed is not None and isinstance(claimed.get("prompt_nonce"), str):
+                        with self._lock:
+                            self.pending_nonces[claimed["ticket"]] = claimed["prompt_nonce"]
+                self.wake.set()
+            except Exception:
+                self.wake.wait(0.5)
+                self.wake.clear()
+
+    def _run_active(self, row: dict[str, Any]) -> None:
+        ticket = row["ticket"]
+        with self._lock:
+            payload = self.payloads.get(ticket)
+        if payload is None:
+            self.queue.finish(ticket, state="failed", reason="payload_unavailable", process_tree_empty=True)
+            return
+        model = copy.deepcopy(self.config["models"][row["model_id"]])
+        job_name = JOB_PREFIX + ticket
+        try:
+            self.queue.prepare_launch(ticket, job_name)
+            envelope = {
+                "model": model,
+                "operation": row["operation"],
+                "payload": copy.deepcopy(payload),
+                "adapter_sha256": hashlib.sha256((Path(__file__).resolve().parent / "adapters.py").read_bytes()).hexdigest(),
+                "diagnostic_context": {"enabled": False},
+            }
+            outcome = self.worker.run(
+                python=model["python"],
+                job_name=job_name,
+                envelope=envelope,
+                timeout=float(model["resource_profile"]["execution_timeout_seconds"]),
+                cancel=lambda: bool(self.queue.get_internal(ticket).get("cancel_requested")),
+                on_created=lambda pid, name, identity: self.queue.record_worker_identity(ticket, name, pid, identity),
+                on_bound=lambda pid, name, identity, start_go: (self.queue.running(ticket, name, pid, identity), start_go()),
+            )
+            if outcome.reason == "completed" and isinstance(outcome.result, dict) and outcome.tree_empty:
+                with self._lock:
+                    self.results[ticket] = _ResultEntry(copy.deepcopy(outcome.result), time.monotonic())
+                self.queue.finish(ticket, state="completed", reason="completed", process_tree_empty=True, diagnostic=outcome.diagnostic, result_available=True)
+            else:
+                state = "cancelled" if outcome.reason == "client_cancelled" else "ejected" if outcome.reason == "force_ejected_by_owner" else "failed"
+                reason = outcome.reason if outcome.reason and len(outcome.reason) <= 96 else "worker_failed"
+                self.queue.finish(ticket, state=state, reason=reason, process_tree_empty=outcome.tree_empty, diagnostic=outcome.diagnostic)
+        except Exception:
+            try:
+                current = self.queue.get_internal(ticket)
+                if current["state"] in {"launching", "running", "stopping"}:
+                    self.queue.finish(ticket, state="failed", reason="dispatcher_execution_failed", process_tree_empty=self.worker.wait_idle(10))
+            except Exception:
+                pass
+        finally:
+            with self._lock:
+                self.payloads.pop(ticket, None)
+                self.pending_nonces.pop(ticket, None)

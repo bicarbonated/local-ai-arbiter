@@ -1,0 +1,273 @@
+{
+  "aggregate_sha256": "a09979e0368df8b05d2374fe5d31ae98aad2bbe66c55a41b446e813a3599f06d",
+  "boundaries": {
+    "contains_credentials": false,
+    "contains_internal_evidence": false,
+    "contains_machine_state": false,
+    "contains_model_weights": false,
+    "pypi_publication_planned": false
+  },
+  "bytes": 439603,
+  "copyright_holder": "Omri Weil",
+  "created_at_utc": "2026-12-02T16:43:18.220770+00:00",
+  "distribution": "local-ai-arbiter",
+  "file_count": 50,
+  "files": [
+    {
+      "bytes": 274,
+      "path": ".gitattributes",
+      "sha256": "5e0148544d40b18fc53596a7066500e22e4d1778c91cb7af4cd2a38ef43205cd"
+    },
+    {
+      "bytes": 46,
+      "path": ".github/ISSUE_TEMPLATE/config.yml",
+      "sha256": "8b09e7df09fc7534371988062769ee427af2954a02c04c763e8a8005be0f2be4"
+    },
+    {
+      "bytes": 322,
+      "path": ".github/pull_request_template.md",
+      "sha256": "2496d5fdb273475ddeea5734277f0c9ced2a4bf8a353b60a5520275e8aee1616"
+    },
+    {
+      "bytes": 1280,
+      "path": ".github/workflows/ci.yml",
+      "sha256": "d23947aca2f9272b0c2712b34bbaf5fd1fc04b55614470b219e3d5ac9e186477"
+    },
+    {
+      "bytes": 279,
+      "path": ".gitignore",
+      "sha256": "fa05df1d354fa4dbc7a17c3707dc2c83603ec96fa06a062c4f3e92343e01b5a5"
+    },
+    {
+      "bytes": 939,
+      "path": "AGENTS.md",
+      "sha256": "06061f83bb130be39255870debbe4c6d1a013227f506ec8595fd2f424d56c99e"
+    },
+    {
+      "bytes": 1068,
+      "path": "CHANGELOG.md",
+      "sha256": "a09f891e6fd9b65f3429009c7f3aed1d365003e38cf4147babae77ddfe15a25f"
+    },
+    {
+      "bytes": 509,
+      "path": "CODE_OF_CONDUCT.md",
+      "sha256": "4e4010c5564e2219fd0c6e769c30135c2f562ca192017694f057390e65a67734"
+    },
+    {
+      "bytes": 1225,
+      "path": "CONTRIBUTING.md",
+      "sha256": "f33ad6f929404be8bee874751784bb9409b85e9d954a71172c33ed445261150d"
+    },
+    {
+      "bytes": 11358,
+      "path": "LICENSE",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "bytes": 375,
+      "path": "MANIFEST.in",
+      "sha256": "fd50e3d22f81e483d25c9775db7ea1e22da335dd5bf50dedd105a6e4b6399610"
+    },
+    {
+      "bytes": 105,
+      "path": "NOTICE",
+      "sha256": "05f7def3ce85d9e431fe13537583e7da9bb5c41f44d8212812d3fe880a68138f"
+    },
+    {
+      "bytes": 2977,
+      "path": "README.he.md",
+      "sha256": "3c9d05079d4a02cb53a1c0d6575feaaae4a7a54e0086147adb86b34549be2835"
+    },
+    {
+      "bytes": 4821,
+      "path": "README.md",
+      "sha256": "5a5052e9740450685f7cb4212aba633e50a14bd4083b712272b1f0e573fba352"
+    },
+    {
+      "bytes": 843,
+      "path": "SECURITY.md",
+      "sha256": "c2fa90589d58a432c6f46f050fc4b3f87ad382585d23d6ff62fce005afc340b8"
+    },
+    {
+      "bytes": 773,
+      "path": "SUPPORT.md",
+      "sha256": "787522a96d6b79e62a8d85207fdf9d65ec1672e8b944c060f12de9e5e370d5d4"
+    },
+    {
+      "bytes": 510,
+      "path": "cai_runtime/__init__.py",
+      "sha256": "f7d805b3b48cb9879e59f7c4560d3a724e047dc54abb17e8a56f62c1bf821cad"
+    },
+    {
+      "bytes": 79,
+      "path": "cai_runtime/__main__.py",
+      "sha256": "307299fda7b77d22c64cb51430ec75e5f59d78e9c948786afb3b2544fe45e4b7"
+    },
+    {
+      "bytes": 8735,
+      "path": "cai_runtime/adapters.py",
+      "sha256": "cba612c957c16177fa3221c1952f49508582ea48838de6540cd9c60c7ae3b374"
+    },
+    {
+      "bytes": 5604,
+      "path": "cai_runtime/cli.py",
+      "sha256": "e0dbc71c9f9067b26057b84a6d7820ce4589c6bcbbbd1a87a83a78e4b879f22d"
+    },
+    {
+      "bytes": 11802,
+      "path": "cai_runtime/client.py",
+      "sha256": "072aa57328ece6a28fe62568917ca67f0fbc2bbb598abe899caa13cfd87e0fb3"
+    },
+    {
+      "bytes": 23629,
+      "path": "cai_runtime/configuration.py",
+      "sha256": "3c57ee23c00110b75481b3f99810996d8bf389fe6afc8e59c492d542e35b6b8d"
+    },
+    {
+      "bytes": 18553,
+      "path": "cai_runtime/coordinator.py",
+      "sha256": "ad42ba24492b9eefb76cf0d4a77c6f544a22fac301d663348112b38115e7e343"
+    },
+    {
+      "bytes": 1338,
+      "path": "cai_runtime/paths.py",
+      "sha256": "631acb0e674a940ac6a2972f1c8a7009545bc6ba366fc0ccfaca0a5c72e61709"
+    },
+    {
+      "bytes": 37301,
+      "path": "cai_runtime/process.py",
+      "sha256": "20ccee5727879db2b7cbc245f9335df4c8dad3195f6fb46f1debab9257d63347"
+    },
+    {
+      "bytes": 0,
+      "path": "cai_runtime/py.typed",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "bytes": 99057,
+      "path": "cai_runtime/queue.py",
+      "sha256": "e199d83fe3727d20eb6b7a3d0df30a981cc7dbdf91debc26900eb2e174dab8e0"
+    },
+    {
+      "bytes": 18361,
+      "path": "cai_runtime/recovery.py",
+      "sha256": "41ce11f81349406add8dba656293d561000f64645d30b0bc91dda152e1812fef"
+    },
+    {
+      "bytes": 11871,
+      "path": "cai_runtime/request_capacity.py",
+      "sha256": "2bc71c0fb357337ec3d0d7f0faab8ae593d6a86778107ff2d6948720aaf1fee7"
+    },
+    {
+      "bytes": 15545,
+      "path": "cai_runtime/resources.py",
+      "sha256": "fac2f2c0bd138858f8d6f487543832a924cf5918e8c3f5f8b35f7e43b741dcee"
+    },
+    {
+      "bytes": 11682,
+      "path": "cai_runtime/server.py",
+      "sha256": "9c63957cc5ba0eb266ac252591f313860fe0416906fb49f317a79b6aba7cb1c6"
+    },
+    {
+      "bytes": 9828,
+      "path": "cai_runtime/worker_auth.py",
+      "sha256": "abd78fd7685e785f3f46ebf05d2eeafd86df2284ce74dc89614786f6e40de952"
+    },
+    {
+      "bytes": 8403,
+      "path": "cai_runtime/worker_bootstrap.py",
+      "sha256": "c4fd2fde937bcd0c2b25d588fcca731849ac384858976060d1b3850a38479424"
+    },
+    {
+      "bytes": 92975,
+      "path": "cai_runtime/worker_diagnostics.py",
+      "sha256": "6adcefb8a3db5ca18a0b4ffa5263e6de7a604fed871a1fa9634efa95258d2faa"
+    },
+    {
+      "bytes": 1857,
+      "path": "docs/ARCHITECTURE.md",
+      "sha256": "be801bde4f93b7b019bd8c35e9b4af1d8d7532336ec2047d11bb6b1b77cfedc1"
+    },
+    {
+      "bytes": 1974,
+      "path": "docs/CONFIGURATION.md",
+      "sha256": "31c92009c15fea7b2b270eb70a9b3fe8c39f40b86b04348e092f7bc52bf5500f"
+    },
+    {
+      "bytes": 1372,
+      "path": "docs/PROTOCOL.md",
+      "sha256": "af7e22e2a75ba55501e5f40966be5f11486184f954a2e67527fbec90cb80972e"
+    },
+    {
+      "bytes": 2282,
+      "path": "docs/QUICKSTART.md",
+      "sha256": "107469ccd3aaf9b0d1f6ae9aa34c010338735a198a11899b992aeae617bee13d"
+    },
+    {
+      "bytes": 940,
+      "path": "docs/RELEASING.md",
+      "sha256": "85d37ee0820fa6669893578df52cc0134e39f39124d3c5105297facad6f5717a"
+    },
+    {
+      "bytes": 1717,
+      "path": "docs/SECURITY.md",
+      "sha256": "0be32ed3906f1752aec90337ccdc63f3fb52d303ee3dd5c5a2bffe46f3df799e"
+    },
+    {
+      "bytes": 1285,
+      "path": "examples/client_example.py",
+      "sha256": "a61397b43807f02cb038eb8f5d55925a57115c43ebfa1e15586ccdf359f66036"
+    },
+    {
+      "bytes": 776,
+      "path": "examples/echo_model.json",
+      "sha256": "3fd769e93f0826a25b21c78d3d4de699bdcd026184f6eacf403f1dcb222392e9"
+    },
+    {
+      "bytes": 347,
+      "path": "examples/echo_worker.py",
+      "sha256": "cda3169a368d74604ca6d42bf1cc55a6c0f28318f398fa4c44f5f2afcce00d31"
+    },
+    {
+      "bytes": 1671,
+      "path": "pyproject.toml",
+      "sha256": "3f8fd7196fb43bea486b0da2e70b88b51542530f9fa0f71cedf5f53b66f9244b"
+    },
+    {
+      "bytes": 1660,
+      "path": "tests/conftest.py",
+      "sha256": "d3cb026b13c654018886bf1d452c37ec656f7f72f82d34f02ac809aa16e98723"
+    },
+    {
+      "bytes": 401,
+      "path": "tests/test_cli_module.py",
+      "sha256": "a916eb158bd4ec1e70c45541facc00712d1ff6fc9b31682fcd5070d1271754b9"
+    },
+    {
+      "bytes": 6497,
+      "path": "tests/test_configuration.py",
+      "sha256": "fa5f566d95aedb8c929399e5dbfa8186115f500ffc09b6624f77a20e452ae309"
+    },
+    {
+      "bytes": 6259,
+      "path": "tests/test_integration.py",
+      "sha256": "c9026c6563da6623e3ccd3d1ad94043cf505f348c646eb55444081a1694aaba1"
+    },
+    {
+      "bytes": 5437,
+      "path": "tests/test_public_hygiene.py",
+      "sha256": "9104e7fd3f8301e361ba4ac9f5082ca857b602e74f5e07fc62c8e04ecd2f9a73"
+    },
+    {
+      "bytes": 2661,
+      "path": "tests/test_queue.py",
+      "sha256": "9e276cc15aec0f22d329c661082803d0ab0b06e980a43516d89c5e3f8cb13ab2"
+    }
+  ],
+  "license": "Apache-2.0",
+  "product": "LocalAIArbiter",
+  "schema": "local-ai-arbiter-release-manifest-v1",
+  "self_excluded": "RELEASE_MANIFEST.json",
+  "tag": "v0.1.0",
+  "version": "0.1.0"
+}
