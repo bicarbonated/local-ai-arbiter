@@ -1,5 +1,5 @@
 {
-  "aggregate_sha256": "a09979e0368df8b05d2374fe5d31ae98aad2bbe66c55a41b446e813a3599f06d",
+  "aggregate_sha256": "5b65addaf08641add9b3a4a0dc8dfb8feda9bb26b5b444e6930d443eebd84758",
   "boundaries": {
     "contains_credentials": false,
     "contains_internal_evidence": false,
@@ -7,9 +7,9 @@
     "contains_model_weights": false,
     "pypi_publication_planned": false
   },
-  "bytes": 439603,
+  "bytes": 439624,
   "copyright_holder": "Omri Weil",
-  "created_at_utc": "2026-12-02T16:43:18.220770+00:00",
+  "created_at_utc": "2026-12-02T17:21:53.965650+00:00",
   "distribution": "local-ai-arbiter",
   "file_count": 50,
   "files": [
@@ -29,9 +29,9 @@
       "sha256": "2496d5fdb273475ddeea5734277f0c9ced2a4bf8a353b60a5520275e8aee1616"
     },
     {
-      "bytes": 1280,
+      "bytes": 1301,
       "path": ".github/workflows/ci.yml",
-      "sha256": "d23947aca2f9272b0c2712b34bbaf5fd1fc04b55614470b219e3d5ac9e186477"
+      "sha256": "7028ed45e66111cb00ca31be04facc24c408de49cb148f4cb62399927afb33fe"
     },
     {
       "bytes": 279,
