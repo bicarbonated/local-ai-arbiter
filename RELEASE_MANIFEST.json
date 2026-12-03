@@ -1,5 +1,5 @@
 {
-  "aggregate_sha256": "f01195c7c83160f2ba2f2c015261e3f6607b349f3738e9c95280ef72c732b874",
+  "aggregate_sha256": "c56b891b0d974c74d1faaa225d9e7d7d76ad708ed6b64528ffbbde6aaf3736f2",
   "boundaries": {
     "contains_credentials": false,
     "contains_internal_evidence": false,
@@ -7,11 +7,11 @@
     "contains_model_weights": false,
     "pypi_publication_planned": false
   },
-  "bytes": 513370,
+  "bytes": 513402,
   "copyright_holder": "Omri Weil",
-  "created_at_utc": "2026-12-03T10:36:06.169935+00:00",
+  "created_at_utc": "2026-12-03T10:38:15.046264+00:00",
   "distribution": "local-ai-arbiter",
-  "file_count": 56,
+  "file_count": 57,
   "files": [
     {
       "bytes": 274,
@@ -184,9 +184,9 @@
       "sha256": "c4fd2fde937bcd0c2b25d588fcca731849ac384858976060d1b3850a38479424"
     },
     {
-      "bytes": 92975,
+      "bytes": 91787,
       "path": "cai_runtime/worker_diagnostics.py",
-      "sha256": "6adcefb8a3db5ca18a0b4ffa5263e6de7a604fed871a1fa9634efa95258d2faa"
+      "sha256": "d60f1e1e3ce84497e38cc3f497e52e05a8dedebcfde406745ee74e9888911dac"
     },
     {
       "bytes": 1857,
@@ -274,9 +274,14 @@
       "sha256": "c9026c6563da6623e3ccd3d1ad94043cf505f348c646eb55444081a1694aaba1"
     },
     {
-      "bytes": 5654,
+      "bytes": 5614,
       "path": "tests/test_public_hygiene.py",
-      "sha256": "81445e5403189dd766ed6701599bd79f3565cd534cd69701e51eee5c30127ea4"
+      "sha256": "e0ad15b329d655af2d55c7967393939ce0eeafea75c266865f29298d7657b9c7"
+    },
+    {
+      "bytes": 1260,
+      "path": "tests/test_public_hygiene_v011.py",
+      "sha256": "e8124bc851a0af703ec6784411e53576e0681b19146f095eec4363b498b18081"
     },
     {
       "bytes": 2661,

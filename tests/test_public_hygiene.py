@@ -30,11 +30,9 @@ def test_no_internal_state_or_private_machine_paths() -> None:
     assert transport_artifacts == []
     tracked_workstreams = subprocess.check_output(["git", "ls-files", "--", ".workstreams"], cwd=ROOT, text=True).strip()
     assert tracked_workstreams == ""
-    forbidden = [
-        "C:" + "\\Users\\" + "user",
-        "Saffron_" + "AI" + "Runtime" + "Control",
-        "Niqqud" + "Forge",
-        "RESOURCE_COORDINATION_" + "STABILIZATION",
+    absolute_path_patterns = [
+        re.compile(r"(?i)\b[a-z]:\\users\\[^\\\r\n]+"),
+        re.compile(r"(?i)\b[a-z]:\\ai(?:\\|$)"),
     ]
     hits = []
     for path in ROOT.rglob("*"):
@@ -43,9 +41,9 @@ def test_no_internal_state_or_private_machine_paths() -> None:
         if path.suffix.lower() not in {".py", ".md", ".json", ".toml", ".yml", ".yaml", ".txt"}:
             continue
         text = path.read_text(encoding="utf-8-sig")
-        for value in forbidden:
-            if value.casefold() in text.casefold():
-                hits.append((path.relative_to(ROOT).as_posix(), value))
+        for pattern in absolute_path_patterns:
+            if pattern.search(text):
+                hits.append((path.relative_to(ROOT).as_posix(), pattern.pattern))
     assert hits == []
 
 

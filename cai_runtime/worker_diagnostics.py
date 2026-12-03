@@ -6,7 +6,6 @@ import hashlib
 import json
 import re
 import sys
-from pathlib import Path
 from typing import Any
 
 FRAME_PREFIX = "LAA_DIAGNOSTIC_V1:"
@@ -2280,31 +2279,3 @@ def validate_final_diagnostic(value: dict[str, Any]) -> bytes:
 
 def diagnostic_sha256(value: dict[str, Any]) -> str:
     return hashlib.sha256(validate_final_diagnostic(value)).hexdigest()
-
-
-def load_runtime_generation_identity(package_root: Path) -> dict[str, Any]:
-    package_root = Path(package_root)
-    generation_id = package_root.name
-    manifest_path = package_root / "C4_PACKAGE_MANIFEST.json"
-    try:
-        manifest_raw = manifest_path.read_bytes()
-        manifest_sha = hashlib.sha256(manifest_raw).hexdigest()
-    except OSError:
-        manifest_sha = None
-    selector_path = Path(r"C:\AI\runtime-v2.active.json")
-    try:
-        selector = json.loads(selector_path.read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        selector = {}
-    if selector.get("generation_id") != generation_id:
-        selector = {}
-    return {
-        "generation_id": generation_id if _SAFE_ID.fullmatch(generation_id) else None,
-        "manifest_sha256": manifest_sha if isinstance(manifest_sha, str) and _SHA256.fullmatch(manifest_sha) else None,
-        "package_tree_sha256": (
-            selector.get("package_tree_sha256")
-            if isinstance(selector.get("package_tree_sha256"), str)
-            and _SHA256.fullmatch(selector["package_tree_sha256"])
-            else None
-        ),
-    }
