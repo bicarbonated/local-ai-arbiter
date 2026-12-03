@@ -4,7 +4,7 @@ LocalAIArbiter is a Windows-first coordinator for local AI workloads that share 
 
 The project exists to prevent a familiar local-AI failure mode: several agents independently decide that the GPU or a large RAM allocation is free, start heavyweight processes at the same time, and leave the machine in an ambiguous state. LocalAIArbiter serializes those starts and does not release its single execution slot until the worker tree is verified empty.
 
-Version `0.1.0` is an alpha source release. It targets Windows 11 and Python 3.11 or newer. Worker containment uses Windows Job Objects. The public repository ships with an empty model and client catalog; it does not contain the author's models, paths, credentials, runtime state, or machine-specific acceptance records.
+Version `0.1.1` is an alpha source release. It targets Windows 11 and Python 3.11 or newer. Worker containment uses Windows Job Objects. The public repository ships with an empty model and client catalog; it does not contain the author's models, paths, credentials, runtime state, or machine-specific acceptance records.
 
 ## What it does
 

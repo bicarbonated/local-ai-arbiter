@@ -33,7 +33,7 @@ from .recovery import (
 )
 from .resources import ResourceError, check_resource_availability, probe_resource_snapshot
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 PROTOCOL = "client-queue/1"
 JOB_PREFIX = "Local\\LocalAIArbiter-"
 LOG = logging.getLogger("local_ai_arbiter.coordinator")

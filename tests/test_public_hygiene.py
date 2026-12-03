@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import subprocess
@@ -14,7 +13,7 @@ SCAN_EXCLUDED_PARTS = {".git", ".workstreams", ".venv", "__pycache__", "logs", "
 def test_public_identity_and_license() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     assert project["name"] == "local-ai-arbiter"
-    assert project["version"] == "0.1.0"
+    assert project["version"] == "0.1.1"
     license_text = (ROOT / "LICENSE").read_text(encoding="utf-8")
     assert "Apache License" in license_text
     assert "Version 2.0, January 2004" in license_text
@@ -95,29 +94,11 @@ def test_public_adapter_surface_is_registered_python_only() -> None:
         assert removed_adapter not in adapter
 
 
-
-def test_release_manifest_binds_public_tree() -> None:
-    manifest_path = ROOT / "RELEASE_MANIFEST.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    assert manifest["schema"] == "local-ai-arbiter-release-manifest-v1"
-    assert manifest["product"] == "LocalAIArbiter"
-    assert manifest["distribution"] == "local-ai-arbiter"
-    assert manifest["version"] == "0.1.0"
-    assert manifest["tag"] == "v0.1.0"
-    assert manifest["license"] == "Apache-2.0"
-    assert manifest["self_excluded"] == "RELEASE_MANIFEST.json"
-    entries = manifest["files"]
-    assert manifest["file_count"] == len(entries)
-    assert manifest["bytes"] == sum(entry["bytes"] for entry in entries)
-    canonical = json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    assert manifest["aggregate_sha256"] == hashlib.sha256(canonical).hexdigest()
-    paths = [entry["path"] for entry in entries]
-    assert paths == sorted(paths)
-    assert len(paths) == len(set(paths))
-    assert "RELEASE_MANIFEST.json" not in paths
-    for entry in entries:
-        path = ROOT / entry["path"]
-        assert path.is_file(), entry["path"]
-        raw = path.read_bytes()
-        assert len(raw) == entry["bytes"], entry["path"]
-        assert hashlib.sha256(raw).hexdigest() == entry["sha256"], entry["path"]
+def test_release_manifest_is_release_gate_output_only() -> None:
+    assert not (ROOT / "RELEASE_MANIFEST.json").exists()
+    manifest_rules = (ROOT / "MANIFEST.in").read_text(encoding="utf-8")
+    assert "include RELEASE_MANIFEST.json" not in manifest_rules
+    assert "recursive-include tools *.py" in manifest_rules
+    tracked = subprocess.check_output(["git", "ls-files", "--", "RELEASE_MANIFEST.json"], cwd=ROOT, text=True).strip()
+    assert tracked == ""
+    assert (ROOT / "tools" / "build_release_manifest.py").is_file()
