@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import stat
 import subprocess
 import sys
@@ -35,6 +36,7 @@ ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}\Z")
 OPERATION = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 HEX_TOKEN = re.compile(r"[0-9a-f]{64}\Z")
+TRANSACTION_SCHEMA = "local-ai-arbiter-configuration-transaction-v1"
 
 
 class ConfigurationError(RuntimeError):
@@ -112,6 +114,168 @@ def _atomic_write(path: Path, value: object, *, private: bool = False) -> None:
         os.replace(temp_path, path)
     finally:
         temp_path.unlink(missing_ok=True)
+
+
+def _replace_transaction_file(source: Path, target: Path) -> None:
+    os.replace(source, target)
+
+
+def _transaction_journal(paths: AppPaths) -> Path:
+    return paths.state / "configuration-transaction.json"
+
+
+def _transaction_root(paths: AppPaths) -> Path:
+    return paths.state / "configuration-transactions"
+
+
+def _path_within(root: Path, value: Path) -> bool:
+    try:
+        return os.path.commonpath((str(root.resolve()), str(value.resolve()))) == str(root.resolve())
+    except (OSError, ValueError):
+        return False
+
+
+def _transaction_entries(paths: AppPaths, value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, dict) or value.get("schema") != TRANSACTION_SCHEMA:
+        raise ConfigurationError("configuration_transaction_journal_invalid")
+    transaction_id = value.get("transaction_id")
+    entries = value.get("entries")
+    if not isinstance(transaction_id, str) or re.fullmatch(r"[0-9a-f]{32}", transaction_id) is None or not isinstance(entries, list) or not entries:
+        raise ConfigurationError("configuration_transaction_journal_invalid")
+    transaction_directory = _transaction_root(paths) / transaction_id
+    normalized: list[dict[str, Any]] = []
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {"target", "stage", "backup", "existed", "private"}:
+            raise ConfigurationError("configuration_transaction_journal_invalid")
+        target = Path(entry["target"])
+        stage = Path(entry["stage"])
+        backup = Path(entry["backup"])
+        if (
+            not target.is_absolute()
+            or not stage.is_absolute()
+            or not backup.is_absolute()
+            or not _path_within(paths.home, target)
+            or not _path_within(transaction_directory, stage)
+            or not _path_within(transaction_directory, backup)
+            or type(entry["existed"]) is not bool
+            or type(entry["private"]) is not bool
+        ):
+            raise ConfigurationError("configuration_transaction_journal_invalid")
+        normalized.append({**entry, "target": target, "stage": stage, "backup": backup})
+    return normalized
+
+
+def _cleanup_transaction_files(paths: AppPaths, entries: list[dict[str, Any]], journal: Path) -> None:
+    directories: set[Path] = set()
+    for entry in entries:
+        entry["stage"].unlink(missing_ok=True)
+        entry["backup"].unlink(missing_ok=True)
+        directories.add(entry["stage"].parent)
+    journal.unlink(missing_ok=True)
+    for directory in directories:
+        shutil.rmtree(directory, ignore_errors=True)
+    root = _transaction_root(paths)
+    try:
+        root.rmdir()
+    except OSError:
+        pass
+
+
+def _rollback_configuration_transaction(paths: AppPaths, value: dict[str, Any]) -> None:
+    journal = _transaction_journal(paths)
+    entries = _transaction_entries(paths, value)
+    failures: list[str] = []
+    for entry in reversed(entries):
+        target = entry["target"]
+        backup = entry["backup"]
+        try:
+            if entry["existed"]:
+                if not backup.is_file():
+                    raise OSError("transaction_backup_missing")
+                os.replace(backup, target)
+                if entry["private"]:
+                    harden_private_file(target)
+            else:
+                target.unlink(missing_ok=True)
+        except (OSError, ConfigurationError) as exc:
+            failures.append(type(exc).__name__)
+    if failures:
+        raise ConfigurationError("configuration_transaction_rollback_failed")
+    _cleanup_transaction_files(paths, entries, journal)
+
+
+def _recover_configuration_transaction(paths: AppPaths) -> None:
+    journal = _transaction_journal(paths)
+    if not journal.exists():
+        root = _transaction_root(paths)
+        if root.exists():
+            shutil.rmtree(root, ignore_errors=True)
+        return
+    try:
+        value = json.loads(journal.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        raise ConfigurationError("configuration_transaction_journal_invalid") from None
+    entries = _transaction_entries(paths, value)
+    if value.get("phase") == "committed":
+        _cleanup_transaction_files(paths, entries, journal)
+        return
+    if value.get("phase") != "prepared":
+        raise ConfigurationError("configuration_transaction_journal_invalid")
+    _rollback_configuration_transaction(paths, value)
+
+
+def _transactional_write(paths: AppPaths, writes: list[tuple[Path, object, bool]]) -> None:
+    _recover_configuration_transaction(paths)
+    if not writes:
+        return
+    targets = [Path(target).resolve() for target, _, _ in writes]
+    if len(targets) != len(set(targets)) or any(not _path_within(paths.home, target) for target in targets):
+        raise ConfigurationError("configuration_transaction_target_invalid")
+    transaction_id = uuid.uuid4().hex
+    directory = _transaction_root(paths) / transaction_id
+    directory.mkdir(parents=True, exist_ok=False)
+    entries: list[dict[str, Any]] = []
+    journal = _transaction_journal(paths)
+    journal_value: dict[str, Any] | None = None
+    try:
+        for index, (target_value, value, private) in enumerate(writes):
+            target = Path(target_value).resolve()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            stage = directory / f"{index}.stage"
+            backup = directory / f"{index}.backup"
+            existed = target.is_file()
+            _atomic_write(stage, value, private=private)
+            if existed:
+                with target.open("rb") as source, backup.open("wb") as destination:
+                    shutil.copyfileobj(source, destination, length=1024 * 1024)
+                    destination.flush()
+                    os.fsync(destination.fileno())
+                if private:
+                    harden_private_file(backup)
+            entries.append({"target": str(target), "stage": str(stage), "backup": str(backup), "existed": existed, "private": private})
+        journal_value = {
+            "schema": TRANSACTION_SCHEMA,
+            "transaction_id": transaction_id,
+            "phase": "prepared",
+            "entries": entries,
+        }
+        _atomic_write(journal, journal_value, private=True)
+        for entry in _transaction_entries(paths, journal_value):
+            _replace_transaction_file(entry["stage"], entry["target"])
+        journal_value["phase"] = "committed"
+        _atomic_write(journal, journal_value, private=True)
+        _cleanup_transaction_files(paths, _transaction_entries(paths, journal_value), journal)
+    except Exception as exc:
+        try:
+            if journal_value is not None and journal.exists():
+                _rollback_configuration_transaction(paths, journal_value)
+            else:
+                shutil.rmtree(directory, ignore_errors=True)
+        except ConfigurationError:
+            raise
+        if isinstance(exc, ConfigurationError):
+            raise
+        raise ConfigurationError("configuration_transaction_failed") from None
 
 
 def harden_private_file(path: Path) -> None:
@@ -406,6 +570,7 @@ def validate_secrets(value: Any, config: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _read_installation_files(paths: AppPaths) -> tuple[dict[str, Any], dict[str, Any]]:
+    _recover_configuration_transaction(paths)
     try:
         config = json.loads(paths.config.read_text(encoding="utf-8-sig"))
         secrets_value = json.loads(paths.secrets.read_text(encoding="utf-8-sig"))
@@ -582,9 +747,14 @@ def add_client(paths: AppPaths, *, client_id: str, display_name: str, model_id: 
         "endpoint": f"http://127.0.0.1:{config['api']['public_port']}",
     }
     credential_path = paths.credentials / f"{client_id}.json"
-    _atomic_write(paths.config, config)
-    _atomic_write(paths.secrets, secrets_value, private=True)
-    _atomic_write(credential_path, credential, private=True)
+    _transactional_write(
+        paths,
+        [
+            (paths.config, config, False),
+            (paths.secrets, secrets_value, True),
+            (credential_path, credential, True),
+        ],
+    )
     return {"client_id": client_id, "credential_ref": reference, "credential_file": str(credential_path)}
 
 
@@ -598,8 +768,13 @@ def disable_client(paths: AppPaths, client_id: str) -> dict[str, Any]:
     secrets_value["client_credentials"].pop(reference, None)
     validate_config(config)
     validate_secrets(secrets_value, config)
-    _atomic_write(paths.config, config)
-    _atomic_write(paths.secrets, secrets_value, private=True)
+    _transactional_write(
+        paths,
+        [
+            (paths.config, config, False),
+            (paths.secrets, secrets_value, True),
+        ],
+    )
     return {"client_id": client_id, "active": False}
 
 
