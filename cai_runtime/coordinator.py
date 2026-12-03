@@ -21,6 +21,7 @@ from .recovery import (
     ExpectedWorkerSpec,
     ProcessIdentity,
     RecoveryController,
+    RecoveryTermination,
     capture_process_identity,
     default_recovery_controller,
 )
@@ -244,7 +245,50 @@ class Coordinator:
             raise CoordinatorError(exc.code, status=409) from None
         stopped = self.worker.force_eject(expected_job_name=row.get("job_name"))
         self.wake.set()
-        return {"ok": stopped, "ticket": ticket, "reason_code": "force_eject_requested" if stopped else "worker_not_active"}
+        if stopped:
+            return {
+                "ok": True,
+                "ticket": ticket,
+                "released": False,
+                "reason_code": "force_eject_requested",
+                "termination": None,
+            }
+        if row.get("state") != "blocked_recovery":
+            return {
+                "ok": False,
+                "ticket": ticket,
+                "released": False,
+                "reason_code": "worker_not_active",
+                "termination": None,
+            }
+        internal = self.queue.get_internal(ticket)
+        identity = ProcessIdentity.from_value(internal.get("worker_identity"))
+        termination: RecoveryTermination = self.recovery_controller.terminate(
+            internal.get("job_name"), identity
+        )
+        result = self._reconcile_blocked(ticket, source="owner")
+        if termination.terminated and not result["released"]:
+            for _ in range(self.recovery_empty_confirmations - 1):
+                expected = result["recovery"].get("expected_worker_observation")
+                if not isinstance(expected, dict) or expected.get("state") != "empty":
+                    break
+                time.sleep(0.05)
+                result = self._reconcile_blocked(ticket, source="owner")
+                if result["released"]:
+                    break
+        termination_value = termination.to_dict()
+        result["termination"] = termination_value
+        result["ok"] = bool(result["released"])
+        result["reason_code"] = (
+            result["recovery"].get("release_reason")
+            if result["released"]
+            else termination.reason_code
+        )
+        with self._lock:
+            evidence = self.recovery_evidence.get(ticket)
+            if isinstance(evidence, dict):
+                evidence["termination"] = copy.deepcopy(termination_value)
+        return result
 
     def _decorate(self, row: dict[str, Any]) -> dict[str, Any]:
         result = copy.deepcopy(row)

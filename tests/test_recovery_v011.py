@@ -90,28 +90,61 @@ def _blocked_request(coordinator: Coordinator, spec: ExpectedWorkerSpec) -> str:
     return ticket
 
 
+class FakeTermination:
+    def __init__(
+        self,
+        *,
+        attempted: bool = False,
+        terminated: bool = False,
+        target: str | None = None,
+        reason_code: str = "termination_not_configured",
+    ) -> None:
+        self.attempted = attempted
+        self.terminated = terminated
+        self.target = target
+        self.reason_code = reason_code
+
+    def to_dict(self):
+        return {
+            "attempted": self.attempted,
+            "terminated": self.terminated,
+            "target": self.target,
+            "reason_code": self.reason_code,
+        }
+
+
 class FakeRecoveryController:
     def __init__(
         self,
         observation: RecoveryObservation,
         expected: WorkerSearchObservation | None = None,
+        termination: FakeTermination | None = None,
     ) -> None:
         self.observation = observation
         self.expected = expected or WorkerSearchObservation(
             "unknown", "expected_worker_observation_not_configured"
         )
+        self.termination = termination or FakeTermination()
         self.observe_calls = 0
         self.expected_calls = 0
+        self.calls: list[str] = []
 
     def observe(self, job_name, identity):
         del job_name, identity
         self.observe_calls += 1
+        self.calls.append("observe")
         return self.observation
 
     def observe_expected_workers(self, spec):
         assert isinstance(spec, ExpectedWorkerSpec)
         self.expected_calls += 1
+        self.calls.append("observe_expected_workers")
         return self.expected
+
+    def terminate(self, job_name, identity):
+        del job_name, identity
+        self.calls.append("terminate")
+        return self.termination
 
 
 def test_job_missing_without_identity_is_unknown_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -428,3 +461,150 @@ def test_owner_reconcile_route_releases_only_verified_empty(tmp_path: Path) -> N
         assert credential(first["credential_file"])["client_id"] == "client-one"
     finally:
         group.close()
+
+
+
+def _native_observer(
+    *,
+    job_handle: object | None,
+    active_count: int | None,
+    process_handle: object | None,
+    current_identity: ProcessIdentity | None,
+    in_job: bool,
+):
+    observer = object.__new__(WindowsRecoveryObserver)
+    events: list[tuple[str, object]] = []
+    observer._open_job_handle = lambda _name, _access: job_handle
+    observer._query_job_active_handle = lambda handle: (
+        events.append(("query_job", handle)) or active_count
+    )
+    observer._open_process_handle = lambda _pid, _access: process_handle
+    observer._process_identity_from_handle = lambda handle, _pid: (
+        events.append(("identity", handle)) or current_identity
+    )
+    observer._process_in_job_handles = lambda process, job: (
+        events.append(("membership", (process, job))) or in_job
+    )
+    observer._terminate_job_handle = lambda handle: events.append(
+        ("terminate_job", handle)
+    )
+    observer._terminate_process_handle = lambda handle: events.append(
+        ("terminate_process", handle)
+    )
+    observer._close_handle = lambda handle: events.append(("close", handle))
+    return observer, events
+
+
+def test_post_restart_job_termination_refuses_live_root_outside_job() -> None:
+    identity = ProcessIdentity(100, 1000, r"C:\Python313\python.exe")
+    observer, events = _native_observer(
+        job_handle="job",
+        active_count=1,
+        process_handle="process",
+        current_identity=identity,
+        in_job=False,
+    )
+    result = observer.terminate("Local\\LocalAIArbiter-" + "c" * 32, identity)
+    assert result.terminated is False
+    assert result.reason_code == "exact_process_outside_active_job"
+    assert not any(name == "terminate_job" for name, _value in events)
+
+
+def test_post_restart_job_termination_allows_descendants_when_root_absent() -> None:
+    identity = ProcessIdentity(101, 1001, r"C:\Python313\python.exe")
+    observer, events = _native_observer(
+        job_handle="job",
+        active_count=2,
+        process_handle=None,
+        current_identity=None,
+        in_job=False,
+    )
+    result = observer.terminate("Local\\LocalAIArbiter-" + "d" * 32, identity)
+    assert result.terminated is True
+    assert result.target == "job"
+    assert ("terminate_job", "job") in events
+
+
+def test_post_restart_job_termination_allows_pid_reuse_when_job_active() -> None:
+    expected = ProcessIdentity(102, 1002, r"C:\Python313\python.exe")
+    reused = ProcessIdentity(102, 9999, r"C:\Other\other.exe")
+    observer, events = _native_observer(
+        job_handle="job",
+        active_count=1,
+        process_handle="process",
+        current_identity=reused,
+        in_job=False,
+    )
+    result = observer.terminate("Local\\LocalAIArbiter-" + "e" * 32, expected)
+    assert result.terminated is True
+    assert result.reason_code == "active_job_descendants_terminated"
+    assert ("terminate_job", "job") in events
+    assert not any(name == "terminate_process" for name, _value in events)
+
+
+def test_post_restart_process_termination_uses_same_verified_handle() -> None:
+    identity = ProcessIdentity(103, 1003, r"C:\Python313\python.exe")
+    observer, events = _native_observer(
+        job_handle=None,
+        active_count=None,
+        process_handle="same-process-handle",
+        current_identity=identity,
+        in_job=False,
+    )
+    result = observer.terminate("Local\\LocalAIArbiter-" + "f" * 32, identity)
+    assert result.terminated is True
+    assert result.target == "process"
+    assert ("identity", "same-process-handle") in events
+    assert ("terminate_process", "same-process-handle") in events
+
+
+def test_force_eject_after_restart_terminates_then_reobserves(tmp_path: Path) -> None:
+    paths, _, _ = create_installation(tmp_path, approval="automatic")
+    recovery = FakeRecoveryController(
+        RecoveryObservation("empty", "job_missing_exact_process_absent"),
+        termination=FakeTermination(
+            attempted=True,
+            terminated=True,
+            target="job",
+            reason_code="active_job_descendants_terminated",
+        ),
+    )
+    coordinator = Coordinator(paths, recovery_controller=recovery)
+    spec = _spec(
+        coordinator.config["models"]["echo-model"]["python"],
+        coordinator.worker.bootstrap,
+    )
+    ticket = _blocked_request(coordinator, spec)
+    result = coordinator.force_eject(ticket)
+    assert result["ok"] is True
+    assert result["released"] is True
+    assert coordinator.queue.get(ticket)["state"] == "ejected"
+    assert recovery.calls[:2] == ["terminate", "observe"]
+    assert result["termination"]["target"] == "job"
+
+
+def test_force_eject_after_restart_stays_blocked_when_postcheck_unknown(
+    tmp_path: Path,
+) -> None:
+    paths, _, _ = create_installation(tmp_path, approval="automatic")
+    recovery = FakeRecoveryController(
+        RecoveryObservation("unknown", "os_recovery_observation_failed"),
+        WorkerSearchObservation("unknown", "worker_search_query_failed"),
+        termination=FakeTermination(
+            attempted=True,
+            terminated=True,
+            target="job",
+            reason_code="active_job_descendants_terminated",
+        ),
+    )
+    coordinator = Coordinator(paths, recovery_controller=recovery)
+    spec = _spec(
+        coordinator.config["models"]["echo-model"]["python"],
+        coordinator.worker.bootstrap,
+    )
+    ticket = _blocked_request(coordinator, spec)
+    result = coordinator.force_eject(ticket)
+    assert result["ok"] is False
+    assert result["released"] is False
+    assert coordinator.queue.get(ticket)["state"] == "blocked_recovery"
+    assert coordinator.queue.lifecycle_holder()["holder_id"] == ticket

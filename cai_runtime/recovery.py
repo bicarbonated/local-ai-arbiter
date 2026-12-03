@@ -169,6 +169,22 @@ class RecoveryObservation:
         }
 
 
+@dataclass(frozen=True)
+class RecoveryTermination:
+    attempted: bool
+    terminated: bool
+    target: str | None
+    reason_code: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "attempted": self.attempted,
+            "terminated": self.terminated,
+            "target": self.target,
+            "reason_code": self.reason_code,
+        }
+
+
 class RecoveryController(Protocol):
     def observe(
         self, job_name: str | None, identity: ProcessIdentity | None
@@ -177,6 +193,10 @@ class RecoveryController(Protocol):
     def observe_expected_workers(
         self, spec: ExpectedWorkerSpec
     ) -> WorkerSearchObservation: ...
+
+    def terminate(
+        self, job_name: str | None, identity: ProcessIdentity | None
+    ) -> RecoveryTermination: ...
 
 
 class UnavailableRecoveryController:
@@ -192,12 +212,25 @@ class UnavailableRecoveryController:
         del spec
         return WorkerSearchObservation("unknown", "windows_worker_search_unavailable")
 
+    def terminate(
+        self, job_name: str | None, identity: ProcessIdentity | None
+    ) -> RecoveryTermination:
+        del job_name, identity
+        return RecoveryTermination(
+            False, False, None, "windows_recovery_termination_unavailable"
+        )
+
 
 class WindowsRecoveryObserver:
     JOB_OBJECT_QUERY = 0x0004
+    JOB_OBJECT_TERMINATE = 0x0008
+    PROCESS_TERMINATE = 0x0001
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
     SYNCHRONIZE = 0x00100000
     ERROR_FILE_NOT_FOUND = 2
+    ERROR_ACCESS_DENIED = 5
+    ERROR_INVALID_PARAMETER = 87
+    ERROR_NOT_FOUND = 1168
     WAIT_OBJECT_0 = 0
 
     class FileTime(ctypes.Structure):
@@ -247,6 +280,8 @@ class WindowsRecoveryObserver:
                 [handle, dword, ctypes.c_wchar_p, ctypes.POINTER(dword)],
             ),
             ("WaitForSingleObject", dword, [handle, dword]),
+            ("TerminateJobObject", ctypes.c_int, [handle, dword]),
+            ("TerminateProcess", ctypes.c_int, [handle, dword]),
             ("CloseHandle", ctypes.c_int, [handle]),
             (
                 "IsProcessInJob",
@@ -263,89 +298,215 @@ class WindowsRecoveryObserver:
     def _filetime_value(value: FileTime) -> int:
         return (int(value.high) << 32) | int(value.low)
 
-    def _job_active_count(self, job_name: str) -> int | None:
+    @staticmethod
+    def _valid_job_name(job_name: Any) -> bool:
+        return isinstance(job_name, str) and re.fullmatch(
+            r"Local\\LocalAIArbiter-[0-9a-f]{32}", job_name
+        ) is not None
+
+    def _open_job_handle(self, job_name: str, access: int):
+        if not self._valid_job_name(job_name):
+            raise ValueError("invalid_job_identity")
         ctypes.set_last_error(0)
-        handle = self.api.OpenJobObjectW(self.JOB_OBJECT_QUERY, False, job_name)
-        if not handle:
-            error = ctypes.get_last_error()
-            if error == self.ERROR_FILE_NOT_FOUND:
-                return None
-            raise OSError(error, "open_job_failed")
-        try:
-            info = self.Accounting()
-            if not self.api.QueryInformationJobObject(
-                handle, 1, ctypes.byref(info), ctypes.sizeof(info), None
-            ):
-                raise OSError(ctypes.get_last_error(), "job_query_failed")
-            return int(info.active)
-        finally:
+        handle = self.api.OpenJobObjectW(access, False, job_name)
+        if handle:
+            return handle
+        error = ctypes.get_last_error()
+        if error == self.ERROR_FILE_NOT_FOUND:
+            return None
+        raise OSError(error, "open_job_failed")
+
+    def _open_process_handle(self, pid: int, access: int):
+        if type(pid) is not int or pid <= 0:
+            raise ValueError("invalid_process_identity")
+        ctypes.set_last_error(0)
+        handle = self.api.OpenProcess(access, False, pid)
+        if handle:
+            return handle
+        error = ctypes.get_last_error()
+        if error in {self.ERROR_INVALID_PARAMETER, self.ERROR_NOT_FOUND}:
+            return None
+        raise OSError(error, "open_process_failed")
+
+    def _close_handle(self, handle: Any) -> None:
+        if handle:
             self.api.CloseHandle(handle)
+
+    def _query_job_active_handle(self, handle: Any) -> int:
+        info = self.Accounting()
+        if not self.api.QueryInformationJobObject(
+            handle, 1, ctypes.byref(info), ctypes.sizeof(info), None
+        ):
+            raise OSError(ctypes.get_last_error(), "job_query_failed")
+        return int(info.active)
+
+    def _process_identity_from_handle(
+        self, handle: Any, pid: int
+    ) -> ProcessIdentity | None:
+        if self.api.WaitForSingleObject(handle, 0) == self.WAIT_OBJECT_0:
+            return None
+        creation = self.FileTime()
+        exit_time = self.FileTime()
+        kernel = self.FileTime()
+        user = self.FileTime()
+        if not self.api.GetProcessTimes(
+            handle,
+            ctypes.byref(creation),
+            ctypes.byref(exit_time),
+            ctypes.byref(kernel),
+            ctypes.byref(user),
+        ):
+            raise OSError(ctypes.get_last_error(), "get_process_times_failed")
+        length = ctypes.c_uint32(32768)
+        buffer = ctypes.create_unicode_buffer(length.value)
+        if not self.api.QueryFullProcessImageNameW(
+            handle, 0, buffer, ctypes.byref(length)
+        ):
+            raise OSError(ctypes.get_last_error(), "query_process_image_failed")
+        return ProcessIdentity(
+            pid=pid,
+            creation_time_100ns=self._filetime_value(creation),
+            image_path=str(Path(buffer.value)),
+        )
+
+    def _process_in_job_handles(self, process: Any, job: Any) -> bool:
+        member = ctypes.c_int()
+        if not self.api.IsProcessInJob(process, job, ctypes.byref(member)):
+            raise OSError(ctypes.get_last_error(), "process_job_query_failed")
+        return bool(member.value)
+
+    def _terminate_job_handle(self, handle: Any) -> None:
+        if not self.api.TerminateJobObject(handle, 1):
+            raise OSError(ctypes.get_last_error(), "job_termination_failed")
+
+    def _terminate_process_handle(self, handle: Any) -> None:
+        if not self.api.TerminateProcess(handle, 1):
+            raise OSError(ctypes.get_last_error(), "process_termination_failed")
+
+    def _job_active_count(self, job_name: str) -> int | None:
+        handle = self._open_job_handle(job_name, self.JOB_OBJECT_QUERY)
+        if handle is None:
+            return None
+        try:
+            return self._query_job_active_handle(handle)
+        finally:
+            self._close_handle(handle)
 
     def process_in_named_job(self, pid: int, job_name: str) -> bool:
         if os.name != "nt" or type(pid) is not int or pid <= 0:
             return False
         if not isinstance(job_name, str) or not job_name.startswith("Local\\LocalAIArbiter-"):
             return False
-        ctypes.set_last_error(0)
-        job = self.api.OpenJobObjectW(self.JOB_OBJECT_QUERY, False, job_name)
-        if not job:
+        job = self._open_job_handle(job_name, self.JOB_OBJECT_QUERY)
+        if job is None:
             return False
         process = None
         try:
-            process = self.api.OpenProcess(
-                self.PROCESS_QUERY_LIMITED_INFORMATION, False, pid
+            process = self._open_process_handle(
+                pid, self.PROCESS_QUERY_LIMITED_INFORMATION
             )
-            if not process:
+            if process is None:
                 return False
-            member = ctypes.c_int()
-            if not self.api.IsProcessInJob(process, job, ctypes.byref(member)):
-                return False
-            return bool(member.value)
+            return self._process_in_job_handles(process, job)
+        except (OSError, ValueError):
+            return False
         finally:
-            if process:
-                self.api.CloseHandle(process)
-            self.api.CloseHandle(job)
+            self._close_handle(process)
+            self._close_handle(job)
 
     def process_identity(self, pid: int) -> ProcessIdentity | None:
-        handle = self.api.OpenProcess(
-            self.PROCESS_QUERY_LIMITED_INFORMATION | self.SYNCHRONIZE,
-            False,
-            pid,
+        handle = self._open_process_handle(
+            pid, self.PROCESS_QUERY_LIMITED_INFORMATION | self.SYNCHRONIZE
         )
-        if not handle:
+        if handle is None:
             return None
         try:
-            if self.api.WaitForSingleObject(handle, 0) == self.WAIT_OBJECT_0:
-                return None
-            creation = self.FileTime()
-            exit_time = self.FileTime()
-            kernel = self.FileTime()
-            user = self.FileTime()
-            if not self.api.GetProcessTimes(
-                handle,
-                ctypes.byref(creation),
-                ctypes.byref(exit_time),
-                ctypes.byref(kernel),
-                ctypes.byref(user),
-            ):
-                raise OSError(ctypes.get_last_error(), "get_process_times_failed")
-            length = ctypes.c_uint32(32768)
-            buffer = ctypes.create_unicode_buffer(length.value)
-            if not self.api.QueryFullProcessImageNameW(
-                handle, 0, buffer, ctypes.byref(length)
-            ):
-                raise OSError(ctypes.get_last_error(), "query_process_image_failed")
-            return ProcessIdentity(
-                pid=pid,
-                creation_time_100ns=self._filetime_value(creation),
-                image_path=str(Path(buffer.value)),
-            )
+            return self._process_identity_from_handle(handle, pid)
         finally:
-            self.api.CloseHandle(handle)
+            self._close_handle(handle)
 
     @staticmethod
     def _normalized_windows_path(value: str) -> str:
         return str(PureWindowsPath(value)).casefold()
+
+
+    def terminate(
+        self, job_name: str | None, identity: ProcessIdentity | None
+    ) -> RecoveryTermination:
+        if job_name is not None and not self._valid_job_name(job_name):
+            return RecoveryTermination(False, False, None, "invalid_job_identity")
+        job = None
+        process = None
+        try:
+            if job_name is not None:
+                job = self._open_job_handle(
+                    job_name, self.JOB_OBJECT_QUERY | self.JOB_OBJECT_TERMINATE
+                )
+            if job is not None:
+                active = self._query_job_active_handle(job)
+                if active <= 0:
+                    return RecoveryTermination(
+                        False, False, "job", "job_already_empty"
+                    )
+                if identity is not None:
+                    process = self._open_process_handle(
+                        identity.pid,
+                        self.PROCESS_QUERY_LIMITED_INFORMATION | self.SYNCHRONIZE,
+                    )
+                    if process is not None:
+                        current = self._process_identity_from_handle(
+                            process, identity.pid
+                        )
+                        if current == identity and not self._process_in_job_handles(
+                            process, job
+                        ):
+                            return RecoveryTermination(
+                                False,
+                                False,
+                                "job",
+                                "exact_process_outside_active_job",
+                            )
+                self._terminate_job_handle(job)
+                return RecoveryTermination(
+                    True, True, "job", "active_job_descendants_terminated"
+                )
+            if identity is None:
+                return RecoveryTermination(
+                    False,
+                    False,
+                    None,
+                    "job_missing_process_identity_unavailable",
+                )
+            process = self._open_process_handle(
+                identity.pid,
+                self.PROCESS_QUERY_LIMITED_INFORMATION
+                | self.PROCESS_TERMINATE
+                | self.SYNCHRONIZE,
+            )
+            if process is None:
+                return RecoveryTermination(
+                    False, False, "process", "exact_process_absent"
+                )
+            current = self._process_identity_from_handle(process, identity.pid)
+            if current is None:
+                return RecoveryTermination(
+                    False, False, "process", "exact_process_absent"
+                )
+            if current != identity:
+                return RecoveryTermination(
+                    False, False, "process", "process_identity_reused"
+                )
+            self._terminate_process_handle(process)
+            return RecoveryTermination(
+                True, True, "process", "exact_process_terminated"
+            )
+        except (OSError, ValueError):
+            return RecoveryTermination(
+                False, False, None, "recovery_termination_failed"
+            )
+        finally:
+            self._close_handle(process)
+            self._close_handle(job)
 
     def observe_expected_workers(
         self, spec: ExpectedWorkerSpec
