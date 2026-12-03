@@ -39,7 +39,15 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--verbose", action="store_true")
     commands = result.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="Create an empty local installation without overwriting existing state.")
-    commands.add_parser("validate", help="Validate local configuration and credentials without starting a worker.")
+    validate_parser = commands.add_parser(
+        "validate",
+        help="Validate local configuration and credentials without starting a worker.",
+    )
+    validate_parser.add_argument(
+        "--verify-artifacts",
+        action="store_true",
+        help="Stream and verify every registered artifact before returning success.",
+    )
     commands.add_parser("serve", help="Run the owner and public loopback services.")
     model = commands.add_parser("model", help="Manage local model declarations.").add_subparsers(dest="model_command", required=True)
     add = model.add_parser("add", help="Register a local worker declaration. Restart the service after a change.")
@@ -70,8 +78,20 @@ def run(argv: list[str] | None = None) -> int:
         emit(initialize(paths))
         return 0
     if args.command == "validate":
-        config, secrets = load_installation(paths)
-        emit({"ok": True, "home": str(paths.home), "models": len(config["models"]), "clients": len(config["clients"]), "owner_token_configured": bool(secrets["owner_token"]), "catalog_empty": not config["models"] and not config["clients"]})
+        config, secrets = load_installation(
+            paths, verify_artifacts=args.verify_artifacts
+        )
+        emit(
+            {
+                "ok": True,
+                "home": str(paths.home),
+                "models": len(config["models"]),
+                "clients": len(config["clients"]),
+                "owner_token_configured": bool(secrets["owner_token"]),
+                "catalog_empty": not config["models"] and not config["clients"],
+                "artifacts_verified": bool(args.verify_artifacts),
+            }
+        )
         return 0
     if args.command == "serve":
         serve(paths)

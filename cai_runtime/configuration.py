@@ -1,6 +1,7 @@
 """Installation configuration, local credentials, and bounded model registration."""
 from __future__ import annotations
 
+import copy
 import getpass
 import hashlib
 import json
@@ -17,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .fs_identity import FileIdentityError, stream_file_evidence
 from .paths import AppPaths
 from .resources import (
     EXPECTED_POLICY,
@@ -79,8 +81,15 @@ def file_record(path: Path, *, role: str | None = None) -> dict[str, Any]:
     resolved = _resolve_existing_non_reparse(path, "artifact_path_invalid")
     if not resolved.is_file():
         raise ConfigurationError("artifact_path_invalid")
-    raw = resolved.read_bytes()
-    record: dict[str, Any] = {"path": str(resolved), "bytes": len(raw), "sha256": sha256_bytes(raw)}
+    try:
+        evidence = stream_file_evidence(resolved)
+    except FileIdentityError as exc:
+        raise ConfigurationError(exc.code) from None
+    record: dict[str, Any] = {
+        "path": str(resolved),
+        "bytes": evidence["bytes"],
+        "sha256": evidence["sha256"],
+    }
     if role is not None:
         if not OPERATION.fullmatch(role):
             raise ConfigurationError("artifact_role_invalid")
@@ -207,18 +216,71 @@ def _file_identity(
     if observed_size != record["bytes"]:
         raise ConfigurationError("artifact_identity_changed")
     if verify_content:
-        digest = hashlib.sha256()
-        try:
-            with path.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                    digest.update(chunk)
-        except OSError:
-            raise ConfigurationError("artifact_path_invalid") from None
-        if digest.hexdigest() != record["sha256"]:
-            raise ConfigurationError("artifact_identity_changed")
+        verify_artifact_record(record, role_required=role_required)
     if role_required and (not isinstance(record["role"], str) or OPERATION.fullmatch(record["role"]) is None):
         raise ConfigurationError("artifact_role_invalid")
     return record
+
+
+def verify_artifact_record(
+    record: Any, *, role_required: bool = False
+) -> dict[str, Any]:
+    _file_identity(record, role_required=role_required, verify_content=False)
+    resolved = _resolve_existing_non_reparse(
+        Path(record["path"]), "artifact_path_invalid"
+    )
+    try:
+        evidence = stream_file_evidence(resolved)
+    except FileIdentityError as exc:
+        raise ConfigurationError(exc.code) from None
+    if (
+        evidence["bytes"] != record["bytes"]
+        or evidence["sha256"] != record["sha256"]
+    ):
+        raise ConfigurationError("artifact_identity_changed")
+    result = copy.deepcopy(record)
+    result["_verified_stat"] = copy.deepcopy(evidence["identity"])
+    return result
+
+
+def preflight_model(model: Any) -> dict[str, Any]:
+    if not isinstance(model, dict):
+        raise ConfigurationError("model_record_invalid")
+    snapshot = copy.deepcopy(model)
+    cache: dict[tuple[str, int, str], dict[str, Any]] = {}
+
+    def enrich(record: Any, *, role_required: bool = False) -> dict[str, Any]:
+        _file_identity(record, role_required=role_required, verify_content=False)
+        key = (
+            str(Path(record["path"])).casefold(),
+            int(record["bytes"]),
+            str(record["sha256"]),
+        )
+        identity = cache.get(key)
+        if identity is None:
+            verified = verify_artifact_record(
+                record, role_required=role_required
+            )
+            identity = copy.deepcopy(verified["_verified_stat"])
+            cache[key] = identity
+        result = copy.deepcopy(record)
+        result["_verified_stat"] = copy.deepcopy(identity)
+        return result
+
+    snapshot["worker_script"] = enrich(snapshot.get("worker_script"))
+    artifacts = snapshot.get("artifacts")
+    if not isinstance(artifacts, list):
+        raise ConfigurationError("model_artifacts_invalid")
+    snapshot["artifacts"] = [
+        enrich(record, role_required=True) for record in artifacts
+    ]
+    markers = snapshot.get("runtime_package_markers")
+    if not isinstance(markers, list):
+        raise ConfigurationError("runtime_markers_invalid")
+    snapshot["runtime_package_markers"] = [
+        enrich(record) for record in markers
+    ]
+    return snapshot
 
 
 def validate_config(
@@ -278,13 +340,13 @@ def validate_config(
         operations = model["operations"]
         if not isinstance(operations, list) or not 1 <= len(operations) <= 16 or len(set(operations)) != len(operations) or any(not isinstance(x, str) or OPERATION.fullmatch(x) is None for x in operations):
             raise ConfigurationError("model_operations_invalid")
-        _file_identity(model["worker_script"], verify_content=verify_artifacts)
+        _file_identity(model["worker_script"])
         artifacts = model["artifacts"]
         if not isinstance(artifacts, list) or not artifacts or len(artifacts) > 32:
             raise ConfigurationError("model_artifacts_invalid")
         roles: set[str] = set()
         for artifact in artifacts:
-            _file_identity(artifact, role_required=True, verify_content=verify_artifacts)
+            _file_identity(artifact, role_required=True)
             if artifact["role"] in roles:
                 raise ConfigurationError("model_artifact_role_duplicate")
             roles.add(artifact["role"])
@@ -292,7 +354,7 @@ def validate_config(
         if not isinstance(markers, list) or len(markers) > 64:
             raise ConfigurationError("runtime_markers_invalid")
         for marker in markers:
-            _file_identity(marker, verify_content=verify_artifacts)
+            _file_identity(marker)
         packages = model.get("runtime_site_packages")
         if packages is not None and (not isinstance(packages, str) or not Path(packages).is_absolute() or not Path(packages).is_dir()):
             raise ConfigurationError("runtime_site_packages_invalid")
@@ -317,6 +379,9 @@ def validate_config(
         available_operations = {op for model_id in allowed_models for op in models[model_id]["operations"]}
         if not isinstance(allowed_operations, list) or not allowed_operations or len(set(allowed_operations)) != len(allowed_operations) or any(op not in available_operations for op in allowed_operations):
             raise ConfigurationError("client_operation_scope_invalid")
+    if verify_artifacts:
+        for model in models.values():
+            preflight_model(model)
     return value
 
 

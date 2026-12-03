@@ -1,5 +1,5 @@
 {
-  "aggregate_sha256": "760fb2e2117e2424a0758dbb0b61a5461ebcb6d5b0485ee7a0bfa1fffacc1e2c",
+  "aggregate_sha256": "4f451e6c04d2afca4a9f6bf117977f6f9b551601c91bdfef95b88bca845ead51",
   "boundaries": {
     "contains_credentials": false,
     "contains_internal_evidence": false,
@@ -7,11 +7,11 @@
     "contains_model_weights": false,
     "pypi_publication_planned": false
   },
-  "bytes": 489921,
+  "bytes": 504350,
   "copyright_holder": "Omri Weil",
-  "created_at_utc": "2026-12-03T09:32:44.259460+00:00",
+  "created_at_utc": "2026-12-03T09:38:50.571538+00:00",
   "distribution": "local-ai-arbiter",
-  "file_count": 52,
+  "file_count": 54,
   "files": [
     {
       "bytes": 274,
@@ -109,9 +109,9 @@
       "sha256": "cba612c957c16177fa3221c1952f49508582ea48838de6540cd9c60c7ae3b374"
     },
     {
-      "bytes": 5774,
+      "bytes": 6262,
       "path": "cai_runtime/cli.py",
-      "sha256": "6ecfd3c1d9677b2cebdd8a828aed6d6ea2df9b1d439fbd975ef6ffbcd177fd51"
+      "sha256": "e550fec01646270cf58082522acc589451300f909a5708b58832717ab0ad1c89"
     },
     {
       "bytes": 11972,
@@ -119,14 +119,19 @@
       "sha256": "6e81da9930d23712e6ebd00cbce22f3bd9777692c0c3fe75a1d3d77a070a893b"
     },
     {
-      "bytes": 26030,
+      "bytes": 28164,
       "path": "cai_runtime/configuration.py",
-      "sha256": "eb662103c11d5154b50ee341db0b744886a85780c8404bda46c3aa6ef933abe6"
+      "sha256": "ef28b37f6818c7e188f1b2f2f57cd40421397d8a83337f2f1c800799dda0709d"
     },
     {
-      "bytes": 27818,
+      "bytes": 28415,
       "path": "cai_runtime/coordinator.py",
-      "sha256": "9cc0aa503b42c16e29c56fd6b9446718f5d2789e6cc41723e5e9b728008b04f5"
+      "sha256": "83e33f718065986fb2b5865561d45f87504f9be4d2ec9fa1a80433c4aa563b33"
+    },
+    {
+      "bytes": 3821,
+      "path": "cai_runtime/fs_identity.py",
+      "sha256": "a4b59dca0d286ff3a5a9c73742e862a08bf055d82de8d6c53e43cf4f99feafb1"
     },
     {
       "bytes": 1338,
@@ -237,6 +242,11 @@
       "bytes": 1660,
       "path": "tests/conftest.py",
       "sha256": "d3cb026b13c654018886bf1d452c37ec656f7f72f82d34f02ac809aa16e98723"
+    },
+    {
+      "bytes": 7389,
+      "path": "tests/test_artifact_preflight_v011.py",
+      "sha256": "58cde36f18f5432a2c1904551b27229888bb53ee81072e4022c349819e8196bc"
     },
     {
       "bytes": 401,

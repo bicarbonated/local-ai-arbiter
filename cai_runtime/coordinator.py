@@ -13,7 +13,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .configuration import canonical_json, governance_for_snapshot, load_installation
+from .configuration import (
+    ConfigurationError,
+    canonical_json,
+    governance_for_snapshot,
+    load_installation,
+    preflight_model,
+)
 from .paths import AppPaths
 from .process import WorkerTree
 from .queue import TERMINAL, Queue, QueueError
@@ -535,7 +541,23 @@ class Coordinator:
         if payload is None:
             self.queue.finish(ticket, state="failed", reason="payload_unavailable", process_tree_empty=True)
             return
-        model = copy.deepcopy(self.config["models"][row["model_id"]])
+        source_model = copy.deepcopy(self.config["models"][row["model_id"]])
+        try:
+            model = preflight_model(source_model)
+        except ConfigurationError as exc:
+            reason = (
+                exc.code
+                if re.fullmatch(r"[a-z0-9_]{1,96}", exc.code)
+                else "artifact_preflight_failed"
+            )
+            self.queue.finish(
+                ticket,
+                state="failed",
+                reason=reason,
+                process_tree_empty=True,
+                release_evidence_status="never_acquired",
+            )
+            return
         job_name = JOB_PREFIX + ticket
         try:
             expected_worker_spec = self._expected_worker_spec(model["python"])
