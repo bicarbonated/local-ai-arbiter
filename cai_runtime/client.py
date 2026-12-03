@@ -194,6 +194,7 @@ class Client:
         deadline = time.monotonic() + timeout
         last: dict[str, Any] | None = None
         last_revision: int | None = None
+        transport_backoff_seconds = 0.1
         while True:
             remaining = deadline - time.monotonic()
             if remaining < 0:
@@ -203,6 +204,13 @@ class Client:
                 current = self._request("GET", "/v2/requests/" + urllib.parse.quote(ticket, safe="") + "/wait" + query)
             except (OSError, TimeoutError, urllib.error.URLError, RuntimeError):
                 current = None
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ClientWaitTimeout(ticket, last)
+                time.sleep(min(transport_backoff_seconds, remaining))
+                transport_backoff_seconds = min(2.0, transport_backoff_seconds * 2.0)
+                continue
+            transport_backoff_seconds = 0.1
             if isinstance(current, dict):
                 if current.get("http_status", 500) >= 400:
                     raise ClientError(str(current.get("reason_code") or "status_request_failed"), ticket=ticket)

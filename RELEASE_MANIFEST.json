@@ -1,5 +1,5 @@
 {
-  "aggregate_sha256": "6a9226969d88d3980ad5e3e76e10dc4b75e0d1e5eb4b093c20d574b537bb6125",
+  "aggregate_sha256": "f01195c7c83160f2ba2f2c015261e3f6607b349f3738e9c95280ef72c732b874",
   "boundaries": {
     "contains_credentials": false,
     "contains_internal_evidence": false,
@@ -7,11 +7,11 @@
     "contains_model_weights": false,
     "pypi_publication_planned": false
   },
-  "bytes": 511467,
+  "bytes": 513370,
   "copyright_holder": "Omri Weil",
-  "created_at_utc": "2026-12-03T09:44:11.273642+00:00",
+  "created_at_utc": "2026-12-03T10:36:06.169935+00:00",
   "distribution": "local-ai-arbiter",
-  "file_count": 55,
+  "file_count": 56,
   "files": [
     {
       "bytes": 274,
@@ -114,9 +114,9 @@
       "sha256": "e550fec01646270cf58082522acc589451300f909a5708b58832717ab0ad1c89"
     },
     {
-      "bytes": 11972,
+      "bytes": 12386,
       "path": "cai_runtime/client.py",
-      "sha256": "6e81da9930d23712e6ebd00cbce22f3bd9777692c0c3fe75a1d3d77a070a893b"
+      "sha256": "fdad7d04d7f053209ed285a6b49be6e07a98359bc1211035ee10722e793e6ef8"
     },
     {
       "bytes": 28164,
@@ -257,6 +257,11 @@
       "bytes": 401,
       "path": "tests/test_cli_module.py",
       "sha256": "a916eb158bd4ec1e70c45541facc00712d1ff6fc9b31682fcd5070d1271754b9"
+    },
+    {
+      "bytes": 1489,
+      "path": "tests/test_client_backoff_v011.py",
+      "sha256": "90283b606de2d27a02bcf86770ab8eb98e4b5057646609a8b823c7ce7c7e0cc9"
     },
     {
       "bytes": 6497,
