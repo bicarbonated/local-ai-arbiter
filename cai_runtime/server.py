@@ -18,6 +18,8 @@ from .paths import AppPaths
 
 LOG = logging.getLogger("local_ai_arbiter")
 MAX_BODY_BYTES = 2 * 1024 * 1024
+DEFAULT_SOCKET_TIMEOUT_SECONDS = 10.0
+DEFAULT_MAX_CONCURRENT_REQUESTS = 32
 TICKET = re.compile(r"[0-9a-f]{32}\Z")
 
 
@@ -64,11 +66,68 @@ class SingleInstance:
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
+    request_queue_size = 64
 
-    def __init__(self, address: tuple[str, int], coordinator: Coordinator, *, role: str):
+    def __init__(
+        self,
+        address: tuple[str, int],
+        coordinator: Coordinator,
+        *,
+        role: str,
+        socket_timeout_seconds: float = DEFAULT_SOCKET_TIMEOUT_SECONDS,
+        max_concurrent_requests: int = DEFAULT_MAX_CONCURRENT_REQUESTS,
+    ):
+        if not 0.1 <= float(socket_timeout_seconds) <= 300.0:
+            raise ValueError("invalid_socket_timeout")
+        if type(max_concurrent_requests) is not int or not 1 <= max_concurrent_requests <= 256:
+            raise ValueError("invalid_max_concurrent_requests")
         self.coordinator = coordinator
         self.role = role
+        self.socket_timeout_seconds = float(socket_timeout_seconds)
+        self.max_concurrent_requests = max_concurrent_requests
+        self._request_slots = threading.BoundedSemaphore(max_concurrent_requests)
         super().__init__(address, Handler)
+
+    def get_request(self):
+        request, client_address = super().get_request()
+        request.settimeout(self.socket_timeout_seconds)
+        return request, client_address
+
+    @staticmethod
+    def _reject_busy(request) -> None:
+        body = b'{"ok":false,"reason_code":"server_busy"}'
+        response = (
+            b"HTTP/1.1 503 Service Unavailable\r\n"
+            b"Content-Type: application/json; charset=utf-8\r\n"
+            + f"Content-Length: {len(body)}\r\n".encode("ascii")
+            + b"Connection: close\r\nCache-Control: no-store\r\n\r\n"
+            + body
+        )
+        try:
+            request.sendall(response)
+        except OSError:
+            pass
+        finally:
+            try:
+                request.close()
+            except OSError:
+                pass
+
+    def process_request(self, request, client_address) -> None:
+        if not self._request_slots.acquire(blocking=False):
+            self._reject_busy(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._request_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._request_slots.release()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -225,6 +284,11 @@ class Handler(BaseHTTPRequestHandler):
             self._error(exc.status, exc.code)
         except BrokenPipeError:
             return
+        except TimeoutError:
+            try:
+                self._error(408, "request_timeout")
+            except (BrokenPipeError, OSError):
+                return
         except Exception:
             LOG.exception("Unhandled request failure")
             self._error(500, "internal_error")

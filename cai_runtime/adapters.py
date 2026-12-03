@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
-import importlib.util
 import os
 import stat
+import types
 from pathlib import Path
 from typing import Any
 
@@ -142,6 +142,44 @@ def verify_file(record: dict[str, Any]) -> Path:
     return path
 
 
+def _verified_python_source(record: dict[str, Any]) -> tuple[Path, bytes]:
+    if not isinstance(record, dict):
+        raise TypeError("worker_script_required")
+    path_value = record.get("path")
+    expected_bytes = record.get("bytes")
+    expected_sha256 = record.get("sha256")
+    if not isinstance(path_value, str):
+        raise ValueError("artifact_path_invalid")
+    if type(expected_bytes) is not int or expected_bytes < 1:
+        raise ValueError("artifact_size_invalid")
+    if not isinstance(expected_sha256, str) or len(expected_sha256) != 64:
+        raise ValueError("artifact_hash_invalid")
+    path = _resolve_existing_non_reparse(Path(path_value))
+    with path.open("rb") as stream:
+        before = file_identity_from_stream(stream)
+        verified = record.get("_verified_stat")
+        if isinstance(verified, dict) and before != verified:
+            raise ValueError("artifact_changed_after_preflight")
+        raw = stream.read(expected_bytes + 1)
+        after = file_identity_from_stream(stream)
+    if after != before:
+        raise ValueError("artifact_changed_during_verification")
+    if len(raw) != expected_bytes:
+        raise ValueError("artifact_size_mismatch")
+    if hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError("artifact_hash_mismatch")
+    return path, raw
+
+
+def _module_from_verified_source(name: str, path: Path, raw: bytes):
+    module = types.ModuleType(name)
+    module.__file__ = str(path)
+    module.__package__ = ""
+    code = compile(raw, str(path), "exec", dont_inherit=True)
+    exec(code, module.__dict__)
+    return module
+
+
 def _registered_worker_binding_required(model: dict[str, Any]) -> bool:
     policy = model.get("worker_dispatch_binding")
     if policy is None:
@@ -190,15 +228,12 @@ def _registered_python(
     worker_record = model.get("worker_script")
     if not isinstance(worker_record, dict):
         raise TypeError("worker_script_required")
-    worker_path = verify_file(worker_record)
-    spec = importlib.util.spec_from_file_location(
+    worker_path, worker_source = _verified_python_source(worker_record)
+    module = _module_from_verified_source(
         "local_ai_arbiter_worker_" + model["model_id"].replace("-", "_"),
         worker_path,
+        worker_source,
     )
-    if spec is None or spec.loader is None:
-        raise ValueError("worker_module_unloadable")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
     worker = getattr(module, "run", None)
     if not callable(worker):
         raise TypeError("worker_run_callable_missing")

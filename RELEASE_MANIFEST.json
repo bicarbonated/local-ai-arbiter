@@ -1,5 +1,5 @@
 {
-  "aggregate_sha256": "5b02f0c1042b410fe35bc7d96b3ff6eb5bcf01ece1992c4d02663f2ed466c4e6",
+  "aggregate_sha256": "6a2dce007dd26cb460e1ad467c76e814dc923def0fdef12b1a5315d0fff202d4",
   "boundaries": {
     "contains_credentials": false,
     "contains_internal_evidence": false,
@@ -7,11 +7,11 @@
     "contains_model_weights": false,
     "pypi_publication_planned": false
   },
-  "bytes": 525994,
+  "bytes": 547757,
   "copyright_holder": "Omri Weil",
-  "created_at_utc": "2026-12-03T10:41:54.630903+00:00",
+  "created_at_utc": "2026-12-03T10:50:43.085822+00:00",
   "distribution": "local-ai-arbiter",
-  "file_count": 58,
+  "file_count": 60,
   "files": [
     {
       "bytes": 274,
@@ -104,9 +104,9 @@
       "sha256": "307299fda7b77d22c64cb51430ec75e5f59d78e9c948786afb3b2544fe45e4b7"
     },
     {
-      "bytes": 8735,
+      "bytes": 10197,
       "path": "cai_runtime/adapters.py",
-      "sha256": "cba612c957c16177fa3221c1952f49508582ea48838de6540cd9c60c7ae3b374"
+      "sha256": "d2d450f6d8f14bf323946fe830ef514f487d5c7be4674ec66154972eca61c5ac"
     },
     {
       "bytes": 6262,
@@ -114,14 +114,14 @@
       "sha256": "e550fec01646270cf58082522acc589451300f909a5708b58832717ab0ad1c89"
     },
     {
-      "bytes": 12386,
+      "bytes": 13492,
       "path": "cai_runtime/client.py",
-      "sha256": "fdad7d04d7f053209ed285a6b49be6e07a98359bc1211035ee10722e793e6ef8"
+      "sha256": "22b8e640619576ddd7d6fd68a0e46435e9ddd36af4e55381f393c75c3f319340"
     },
     {
-      "bytes": 35437,
+      "bytes": 39141,
       "path": "cai_runtime/configuration.py",
-      "sha256": "1e2c5305a67e04f3c242133e887059c28978c03996702b750e82a4fc69fb3a98"
+      "sha256": "8d42837dc4a0f762b39ea9811072539f502e8317b1b2a1386777426915fba660"
     },
     {
       "bytes": 28985,
@@ -169,9 +169,9 @@
       "sha256": "fac2f2c0bd138858f8d6f487543832a924cf5918e8c3f5f8b35f7e43b741dcee"
     },
     {
-      "bytes": 11793,
+      "bytes": 14105,
       "path": "cai_runtime/server.py",
-      "sha256": "1e4993d6808750ca56b5b7e38ea953a57dec0a2b0988499f0fc50abf2dbc79f0"
+      "sha256": "37abff77e7de7dc98bf39ea627b0606d17100c0633199dc7295ee528f423edc1"
     },
     {
       "bytes": 9828,
@@ -189,14 +189,14 @@
       "sha256": "d60f1e1e3ce84497e38cc3f497e52e05a8dedebcfde406745ee74e9888911dac"
     },
     {
-      "bytes": 1857,
+      "bytes": 1920,
       "path": "docs/ARCHITECTURE.md",
-      "sha256": "be801bde4f93b7b019bd8c35e9b4af1d8d7532336ec2047d11bb6b1b77cfedc1"
+      "sha256": "b10d87e6ad67ed93d6b0097c0bc680b4b4123bbd2df04843046173b899d78e86"
     },
     {
-      "bytes": 1974,
+      "bytes": 2485,
       "path": "docs/CONFIGURATION.md",
-      "sha256": "31c92009c15fea7b2b270eb70a9b3fe8c39f40b86b04348e092f7bc52bf5500f"
+      "sha256": "6f54e05682df74ef044dec0a85eac7e6756af05e50d1c4ea32a508d5fff95a4f"
     },
     {
       "bytes": 1372,
@@ -214,9 +214,9 @@
       "sha256": "85d37ee0820fa6669893578df52cc0134e39f39124d3c5105297facad6f5717a"
     },
     {
-      "bytes": 1717,
+      "bytes": 2456,
       "path": "docs/SECURITY.md",
-      "sha256": "0be32ed3906f1752aec90337ccdc63f3fb52d303ee3dd5c5a2bffe46f3df799e"
+      "sha256": "d1b7947481b9c8b52b3a3e2c781efbc693c7577b532a69b68ffde77b7b0877b7"
     },
     {
       "bytes": 1285,
@@ -302,6 +302,16 @@
       "bytes": 7165,
       "path": "tests/test_reliability_v011.py",
       "sha256": "9b6069d6e42b2342ebeed4e9cba428fc4f0ebce82840743c72ecb2beb15ee03d"
+    },
+    {
+      "bytes": 9567,
+      "path": "tests/test_security_hardening_v011.py",
+      "sha256": "b6785b81e9bd329b8fe2adb2246070eb6a06522271eadd4b82d3dec7b9f0002e"
+    },
+    {
+      "bytes": 2299,
+      "path": "tests/test_worker_failures_v011.py",
+      "sha256": "e591b21d81ec9305e7bf7e0fb15ef76e1dc509669f697c383ef36636322b2a6c"
     }
   ],
   "license": "Apache-2.0",

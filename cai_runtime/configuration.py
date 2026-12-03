@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import copy
-import getpass
+import ctypes
 import hashlib
 import json
 import os
@@ -234,6 +234,8 @@ def _transactional_write(paths: AppPaths, writes: list[tuple[Path, object, bool]
     transaction_id = uuid.uuid4().hex
     directory = _transaction_root(paths) / transaction_id
     directory.mkdir(parents=True, exist_ok=False)
+    harden_private_directory(_transaction_root(paths))
+    harden_private_directory(directory)
     entries: list[dict[str, Any]] = []
     journal = _transaction_journal(paths)
     journal_value: dict[str, Any] | None = None
@@ -278,21 +280,99 @@ def _transactional_write(paths: AppPaths, writes: list[tuple[Path, object, bool]
         raise ConfigurationError("configuration_transaction_failed") from None
 
 
-def harden_private_file(path: Path) -> None:
+def _system_executable(name: str) -> Path:
     if os.name != "nt":
-        path.chmod(0o600)
+        return Path(name)
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    function = api.GetSystemDirectoryW
+    function.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
+    function.restype = ctypes.c_uint32
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = int(function(buffer, len(buffer)))
+    if length <= 0 or length >= len(buffer):
+        raise ConfigurationError("system_directory_unavailable")
+    candidate = Path(buffer.value) / name
+    if not candidate.is_file():
+        raise ConfigurationError("system_executable_unavailable")
+    return candidate
+
+
+def _current_user_sid() -> str:
+    if os.name != "nt":
+        raise ConfigurationError("windows_sid_unavailable")
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    token = wintypes.HANDLE()
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+        raise ConfigurationError("windows_sid_unavailable")
+    try:
+        required = wintypes.DWORD()
+        advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(required))
+        if required.value <= 0:
+            raise ConfigurationError("windows_sid_unavailable")
+        raw = ctypes.create_string_buffer(required.value)
+        if not advapi32.GetTokenInformation(token, 1, raw, required, ctypes.byref(required)):
+            raise ConfigurationError("windows_sid_unavailable")
+
+        class SidAndAttributes(ctypes.Structure):
+            _fields_ = [("sid", ctypes.c_void_p), ("attributes", wintypes.DWORD)]
+
+        class TokenUser(ctypes.Structure):
+            _fields_ = [("user", SidAndAttributes)]
+
+        token_user = ctypes.cast(raw, ctypes.POINTER(TokenUser)).contents
+        convert = advapi32.ConvertSidToStringSidW
+        convert.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
+        convert.restype = wintypes.BOOL
+        sid_text = ctypes.c_wchar_p()
+        if not convert(token_user.user.sid, ctypes.byref(sid_text)):
+            raise ConfigurationError("windows_sid_unavailable")
+        try:
+            value = str(sid_text.value or "")
+        finally:
+            kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+            kernel32.LocalFree.restype = ctypes.c_void_p
+            kernel32.LocalFree(sid_text)
+        if re.fullmatch(r"S-1-[0-9-]+", value) is None:
+            raise ConfigurationError("windows_sid_unavailable")
+        return value
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def _harden_private_path(path: Path, *, directory: bool) -> None:
+    if os.name != "nt":
+        path.chmod(0o700 if directory else 0o600)
         return
-    account = os.environ.get("USERDOMAIN")
-    username = os.environ.get("USERNAME") or getpass.getuser()
-    principal = f"{account}\\{username}" if account and username else username
+    sid = _current_user_sid()
+    access = f"*{sid}:(OI)(CI)F" if directory else f"*{sid}:F"
+    system_access = "*S-1-5-18:(OI)(CI)F" if directory else "*S-1-5-18:F"
     completed = subprocess.run(
-        ["icacls", str(path), "/inheritance:r", "/grant:r", f"{principal}:F"],
+        [str(_system_executable("icacls.exe")), str(path), "/inheritance:r", "/grant:r", access, "/grant:r", system_access],
         capture_output=True,
         text=True,
         check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     if completed.returncode != 0:
         raise ConfigurationError("private_acl_hardening_failed")
+
+
+def harden_private_file(path: Path) -> None:
+    _harden_private_path(path, directory=False)
+
+
+def harden_private_directory(path: Path) -> None:
+    _harden_private_path(path, directory=True)
 
 
 def default_config() -> dict[str, Any]:
@@ -621,6 +701,8 @@ def initialize(paths: AppPaths) -> dict[str, Any]:
     if paths.home.exists() and any(paths.home.iterdir()):
         raise ConfigurationError("installation_already_exists")
     paths.ensure_directories()
+    for directory in (paths.home, paths.config.parent, paths.state, paths.credentials):
+        harden_private_directory(directory)
     config = default_config()
     secrets_value = default_secrets()
     _atomic_write(paths.config, config)

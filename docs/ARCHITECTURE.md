@@ -4,7 +4,7 @@ LocalAIArbiter has four boundaries: local installation state, the public client 
 
 The installation state contains a human-editable runtime configuration, a private secret file, client credential files, and a persistent SQLite queue. Models and clients are absent until an operator registers them. The source repository is not installation state.
 
-The public API accepts authenticated requests on loopback. It validates the client's exact model and operation scope, fingerprints the logical request, and enqueues it. The queue persists identities and state transitions but never stores request payloads or model results. Payloads and results are bounded volatile memory. Therefore a restart preserves request history but can make an unexecuted payload or cached result unavailable; it never silently reruns work.
+The public API accepts authenticated requests on loopback through a bounded request-thread pool with finite socket reads. It validates the client's exact model and operation scope, fingerprints the logical request, and enqueues it. The queue persists identities and state transitions but never stores request payloads or model results. Payloads and results are bounded volatile memory. Therefore a restart preserves request history but can make an unexecuted payload or cached result unavailable; it never silently reruns work.
 
 The dispatcher observes the FIFO head. It verifies the declared resource profile against fresh host telemetry. Manual mode moves the head into a request-bound approval state. Automatic mode skips only that pause. The lifecycle slot and request transition are committed before a worker starts.
 

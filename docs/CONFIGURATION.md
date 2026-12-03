@@ -2,7 +2,7 @@
 
 The installation root defaults to `%LOCALAPPDATA%\LocalAIArbiter`. Override it with `LOCAL_AI_ARBITER_HOME` or the CLI `--home` option. Source code and installation state must remain separate.
 
-`config/runtime.json` contains loopback ports, queue bounds, approval mode, local model declarations, and client scopes. `config/secrets.json` contains the owner token and active client tokens. Never commit either installation file.
+`config/runtime.json` contains loopback ports, queue bounds, approval mode, local model declarations, and client scopes. `config/secrets.json` contains the owner token and active client tokens. Never commit either installation file. Client add and disable operations stage all affected files, publish a private transaction journal, and either commit the complete set or restore its preimages. A prepared transaction left by a process interruption is rolled back on the next installation load.
 
 ## Worker interface
 
@@ -13,7 +13,7 @@ def run(model: dict, payload: dict) -> dict:
     ...
 ```
 
-The return value must be a JSON object. The file and every declared artifact are registered by absolute path, byte length, and SHA-256. A changed file is rejected before invocation. Symlinks are not accepted.
+The return value must be a JSON object. The file and every declared artifact are registered by absolute path, byte length, and SHA-256. A changed file is rejected before invocation. Runtime package markers receive the same execution-preflight identity treatment. The Python worker source is executed from the exact bytes verified through one open handle; it is not reopened by pathname after verification. Symlinks and Windows reparse points are not accepted.
 
 A model declaration file is input to `local-ai-arbiter model add`. Relative paths resolve from the declaration file. The smallest declaration is:
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import ipaddress
 import json
 import math
 import threading
@@ -69,6 +70,36 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise RuntimeError("governed_endpoint_redirect_forbidden")
 
 
+def _loopback_http_endpoint(value: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError("endpoint_must_be_loopback_http")
+    try:
+        parsed = urllib.parse.urlsplit(value)
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        raise ValueError("endpoint_must_be_loopback_http") from None
+    if (
+        parsed.scheme != "http"
+        or parsed.username is not None
+        or parsed.password is not None
+        or host is None
+        or port is None
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("endpoint_must_be_loopback_http")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        raise ValueError("endpoint_must_be_loopback_http") from None
+    if not address.is_loopback:
+        raise ValueError("endpoint_must_be_loopback_http")
+    formatted_host = f"[{address.compressed}]" if address.version == 6 else address.compressed
+    return f"http://{formatted_host}:{port}"
+
+
 class _HTTP:
     def __init__(self, *, timeout_seconds: float = 15.0):
         timeout = float(timeout_seconds)
@@ -108,7 +139,7 @@ class Client:
     def __init__(self, client_id: str, token: str, *, endpoint: str = "http://127.0.0.1:43113", http: _HTTP | None = None):
         self.client_id = client_id
         self.token = token
-        self.endpoint = endpoint.rstrip("/")
+        self.endpoint = _loopback_http_endpoint(endpoint)
         self.http = http or _HTTP()
 
     @classmethod
@@ -244,7 +275,7 @@ class Client:
 class OwnerControl:
     def __init__(self, token: str, *, endpoint: str = "http://127.0.0.1:43110"):
         self.token = token
-        self.endpoint = endpoint.rstrip("/")
+        self.endpoint = _loopback_http_endpoint(endpoint)
         self.http = _HTTP(timeout_seconds=30.0)
 
     def _request(self, method: str, route: str, body: dict | None = None) -> dict[str, Any]:
