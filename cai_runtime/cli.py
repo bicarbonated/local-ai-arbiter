@@ -14,6 +14,7 @@ from .configuration import (
     disable_client,
     initialize,
     load_installation,
+    load_owner_control_context,
     read_credential_file,
 )
 from .paths import AppPaths
@@ -25,8 +26,11 @@ def emit(value: object) -> None:
 
 
 def owner(paths: AppPaths) -> OwnerControl:
-    config, secrets = load_installation(paths)
-    return OwnerControl(secrets["owner_token"], endpoint=f"http://127.0.0.1:{config['api']['owner_port']}")
+    context = load_owner_control_context(paths)
+    return OwnerControl(
+        context["owner_token"],
+        endpoint=f"http://{context['host']}:{context['owner_port']}",
+    )
 
 
 def parser() -> argparse.ArgumentParser:

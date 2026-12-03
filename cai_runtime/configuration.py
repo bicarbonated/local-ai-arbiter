@@ -181,7 +181,12 @@ def _identity(value: Any, code: str) -> str:
     return value
 
 
-def _file_identity(record: Any, *, role_required: bool = False) -> dict[str, Any]:
+def _file_identity(
+    record: Any,
+    *,
+    role_required: bool = False,
+    verify_content: bool = False,
+) -> dict[str, Any]:
     if not isinstance(record, dict):
         raise ConfigurationError("artifact_record_invalid")
     expected = {"path", "bytes", "sha256", "role"} if role_required else {"path", "bytes", "sha256"}
@@ -195,15 +200,35 @@ def _file_identity(record: Any, *, role_required: bool = False) -> dict[str, Any
         raise ConfigurationError("artifact_path_invalid")
     if type(record["bytes"]) is not int or record["bytes"] < 1 or SHA256.fullmatch(str(record["sha256"])) is None:
         raise ConfigurationError("artifact_identity_invalid")
-    raw = path.read_bytes()
-    if len(raw) != record["bytes"] or sha256_bytes(raw) != record["sha256"]:
+    try:
+        observed_size = path.stat().st_size
+    except OSError:
+        raise ConfigurationError("artifact_path_invalid") from None
+    if observed_size != record["bytes"]:
         raise ConfigurationError("artifact_identity_changed")
+    if verify_content:
+        digest = hashlib.sha256()
+        try:
+            with path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+        except OSError:
+            raise ConfigurationError("artifact_path_invalid") from None
+        if digest.hexdigest() != record["sha256"]:
+            raise ConfigurationError("artifact_identity_changed")
     if role_required and (not isinstance(record["role"], str) or OPERATION.fullmatch(record["role"]) is None):
         raise ConfigurationError("artifact_role_invalid")
     return record
 
 
-def validate_config(value: Any, *, snapshot: ResourceSnapshot | None = None) -> dict[str, Any]:
+def validate_config(
+    value: Any,
+    *,
+    snapshot: ResourceSnapshot | None = None,
+    verify_artifacts: bool = False,
+) -> dict[str, Any]:
+    if type(verify_artifacts) is not bool:
+        raise ConfigurationError("artifact_verification_mode_invalid")
     if not isinstance(value, dict) or set(value) != {"schema_version", "api", "queue", "approval", "models", "clients"}:
         raise ConfigurationError("config_shape_invalid")
     if value["schema_version"] != CONFIG_SCHEMA:
@@ -253,13 +278,13 @@ def validate_config(value: Any, *, snapshot: ResourceSnapshot | None = None) -> 
         operations = model["operations"]
         if not isinstance(operations, list) or not 1 <= len(operations) <= 16 or len(set(operations)) != len(operations) or any(not isinstance(x, str) or OPERATION.fullmatch(x) is None for x in operations):
             raise ConfigurationError("model_operations_invalid")
-        _file_identity(model["worker_script"])
+        _file_identity(model["worker_script"], verify_content=verify_artifacts)
         artifacts = model["artifacts"]
         if not isinstance(artifacts, list) or not artifacts or len(artifacts) > 32:
             raise ConfigurationError("model_artifacts_invalid")
         roles: set[str] = set()
         for artifact in artifacts:
-            _file_identity(artifact, role_required=True)
+            _file_identity(artifact, role_required=True, verify_content=verify_artifacts)
             if artifact["role"] in roles:
                 raise ConfigurationError("model_artifact_role_duplicate")
             roles.add(artifact["role"])
@@ -267,7 +292,7 @@ def validate_config(value: Any, *, snapshot: ResourceSnapshot | None = None) -> 
         if not isinstance(markers, list) or len(markers) > 64:
             raise ConfigurationError("runtime_markers_invalid")
         for marker in markers:
-            _file_identity(marker)
+            _file_identity(marker, verify_content=verify_artifacts)
         packages = model.get("runtime_site_packages")
         if packages is not None and (not isinstance(packages, str) or not Path(packages).is_absolute() or not Path(packages).is_dir()):
             raise ConfigurationError("runtime_site_packages_invalid")
@@ -315,13 +340,49 @@ def validate_secrets(value: Any, config: Mapping[str, Any]) -> dict[str, Any]:
     return value
 
 
-def load_installation(paths: AppPaths) -> tuple[dict[str, Any], dict[str, Any]]:
+def _read_installation_files(paths: AppPaths) -> tuple[dict[str, Any], dict[str, Any]]:
     try:
         config = json.loads(paths.config.read_text(encoding="utf-8-sig"))
         secrets_value = json.loads(paths.secrets.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         raise ConfigurationError("installation_not_initialized") from None
-    validate_config(config)
+    if not isinstance(config, dict) or not isinstance(secrets_value, dict):
+        raise ConfigurationError("installation_not_initialized")
+    return config, secrets_value
+
+
+def load_owner_control_context(paths: AppPaths) -> dict[str, Any]:
+    config, secrets_value = _read_installation_files(paths)
+    if config.get("schema_version") != CONFIG_SCHEMA:
+        raise ConfigurationError("config_schema_invalid")
+    api = config.get("api")
+    if (
+        not isinstance(api, dict)
+        or set(api) != {"host", "public_port", "owner_port"}
+        or api.get("host") != "127.0.0.1"
+    ):
+        raise ConfigurationError("api_config_invalid")
+    owner_port = _bounded_int(api.get("owner_port"), 1024, 65535, "api_port_invalid")
+    public_port = _bounded_int(api.get("public_port"), 1024, 65535, "api_port_invalid")
+    if owner_port == public_port:
+        raise ConfigurationError("api_ports_must_differ")
+    if secrets_value.get("schema_version") != SECRETS_SCHEMA:
+        raise ConfigurationError("secrets_shape_invalid")
+    owner_token = secrets_value.get("owner_token")
+    if not isinstance(owner_token, str) or HEX_TOKEN.fullmatch(owner_token) is None:
+        raise ConfigurationError("secrets_invalid")
+    return {
+        "host": "127.0.0.1",
+        "owner_port": owner_port,
+        "owner_token": owner_token,
+    }
+
+
+def load_installation(
+    paths: AppPaths, *, verify_artifacts: bool = False
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    config, secrets_value = _read_installation_files(paths)
+    validate_config(config, verify_artifacts=verify_artifacts)
     validate_secrets(secrets_value, config)
     return config, secrets_value
 

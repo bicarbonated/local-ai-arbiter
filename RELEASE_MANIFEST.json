@@ -1,5 +1,5 @@
 {
-  "aggregate_sha256": "6658fee7bf9cf09af12f5525352dc19c5d52911b1c3e1fd2c673975deebc7692",
+  "aggregate_sha256": "760fb2e2117e2424a0758dbb0b61a5461ebcb6d5b0485ee7a0bfa1fffacc1e2c",
   "boundaries": {
     "contains_credentials": false,
     "contains_internal_evidence": false,
@@ -7,9 +7,9 @@
     "contains_model_weights": false,
     "pypi_publication_planned": false
   },
-  "bytes": 483731,
+  "bytes": 489921,
   "copyright_holder": "Omri Weil",
-  "created_at_utc": "2026-12-03T09:27:36.859056+00:00",
+  "created_at_utc": "2026-12-03T09:32:44.259460+00:00",
   "distribution": "local-ai-arbiter",
   "file_count": 52,
   "files": [
@@ -109,9 +109,9 @@
       "sha256": "cba612c957c16177fa3221c1952f49508582ea48838de6540cd9c60c7ae3b374"
     },
     {
-      "bytes": 5716,
+      "bytes": 5774,
       "path": "cai_runtime/cli.py",
-      "sha256": "82696633eecd665d3cddc9066091c8d7c4a806e1aa82532f8d0ff8215d6d054f"
+      "sha256": "6ecfd3c1d9677b2cebdd8a828aed6d6ea2df9b1d439fbd975ef6ffbcd177fd51"
     },
     {
       "bytes": 11972,
@@ -119,9 +119,9 @@
       "sha256": "6e81da9930d23712e6ebd00cbce22f3bd9777692c0c3fe75a1d3d77a070a893b"
     },
     {
-      "bytes": 23629,
+      "bytes": 26030,
       "path": "cai_runtime/configuration.py",
-      "sha256": "3c57ee23c00110b75481b3f99810996d8bf389fe6afc8e59c492d542e35b6b8d"
+      "sha256": "eb662103c11d5154b50ee341db0b744886a85780c8404bda46c3aa6ef933abe6"
     },
     {
       "bytes": 27818,
@@ -269,9 +269,9 @@
       "sha256": "98f0bfb37557781a294005cfb7b2c0d03326dffe19cf5449cbf55ffa30e9e9a4"
     },
     {
-      "bytes": 3434,
+      "bytes": 7165,
       "path": "tests/test_reliability_v011.py",
-      "sha256": "96259d74f239313e9060c7dd9cc831f63c60d287ae9d8af1e1bbe4bbb5f629be"
+      "sha256": "9b6069d6e42b2342ebeed4e9cba428fc4f0ebce82840743c72ecb2beb15ee03d"
     }
   ],
   "license": "Apache-2.0",

@@ -1,13 +1,19 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import logging
 import time
+from pathlib import Path
 
 import pytest
 from conftest import create_installation
 
+from cai_runtime import cli as cli_module
+from cai_runtime import configuration as configuration_module
 from cai_runtime import coordinator as coordinator_module
+from cai_runtime.configuration import ConfigurationError, load_installation
 from cai_runtime.coordinator import Coordinator
 from cai_runtime.resources import ResourceError, ResourceSnapshot
 
@@ -75,3 +81,84 @@ def test_dispatch_loop_logs_unhandled_iteration_error(tmp_path, monkeypatch: pyt
         assert any("Dispatcher iteration failed" in record.message for record in caplog.records)
     finally:
         coordinator.close()
+
+
+
+def test_fast_load_installation_does_not_read_artifact_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths, _, _ = create_installation(tmp_path, approval="automatic")
+    config = json.loads(paths.config.read_text(encoding="utf-8"))
+    artifact = Path(config["models"]["echo-model"]["artifacts"][0]["path"])
+    original = Path.read_bytes
+
+    def guarded_read_bytes(path: Path):
+        if path.resolve() == artifact.resolve():
+            raise AssertionError("artifact content read during fast installation load")
+        return original(path)
+
+    monkeypatch.setattr(Path, "read_bytes", guarded_read_bytes)
+    loaded, _ = load_installation(paths)
+    assert loaded["models"]["echo-model"]["model_id"] == "echo-model"
+
+
+def test_fast_load_installation_accepts_same_size_content_change(tmp_path: Path) -> None:
+    paths, _, _ = create_installation(tmp_path, approval="automatic")
+    config = json.loads(paths.config.read_text(encoding="utf-8"))
+    model = config["models"]["echo-model"]
+    source = Path(model["artifacts"][0]["path"])
+    private = tmp_path / "private-artifact.bin"
+    raw = source.read_bytes()
+    private.write_bytes(raw)
+    digest = hashlib.sha256(raw).hexdigest()
+    for record in [model["worker_script"], *model["artifacts"]]:
+        record["path"] = str(private.resolve())
+        record["bytes"] = len(raw)
+        record["sha256"] = digest
+    paths.config.write_text(json.dumps(config), encoding="utf-8")
+    changed = bytearray(raw)
+    changed[0] ^= 1
+    private.write_bytes(changed)
+    loaded, _ = load_installation(paths)
+    assert loaded["models"]["echo-model"]["worker_script"]["sha256"] == digest
+
+
+def test_fast_load_installation_rejects_invalid_artifact_metadata(tmp_path: Path) -> None:
+    paths, _, _ = create_installation(tmp_path, approval="automatic")
+    config = json.loads(paths.config.read_text(encoding="utf-8"))
+    config["models"]["echo-model"]["artifacts"][0]["bytes"] = 0
+    paths.config.write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="artifact_identity_invalid"):
+        load_installation(paths)
+
+
+def test_owner_control_context_ignores_model_artifact_availability(tmp_path: Path) -> None:
+    paths, _, _ = create_installation(tmp_path, approval="automatic")
+    config = json.loads(paths.config.read_text(encoding="utf-8"))
+    model = config["models"]["echo-model"]
+    missing = str((tmp_path / "missing-model-artifact.bin").resolve())
+    model["worker_script"]["path"] = missing
+    for record in model["artifacts"]:
+        record["path"] = missing
+    paths.config.write_text(json.dumps(config), encoding="utf-8")
+    context = configuration_module.load_owner_control_context(paths)
+    assert context == {
+        "host": "127.0.0.1",
+        "owner_port": config["api"]["owner_port"],
+        "owner_token": json.loads(paths.secrets.read_text(encoding="utf-8"))[
+            "owner_token"
+        ],
+    }
+
+
+def test_cli_owner_uses_owner_context_not_full_installation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths, _, _ = create_installation(tmp_path, approval="automatic")
+
+    def forbidden_full_load(_paths):
+        raise AssertionError("owner command invoked full installation load")
+
+    monkeypatch.setattr(cli_module, "load_installation", forbidden_full_load)
+    control = cli_module.owner(paths)
+    assert control.endpoint.endswith(str(json.loads(paths.config.read_text())["api"]["owner_port"]))
