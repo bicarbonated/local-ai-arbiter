@@ -222,11 +222,20 @@ class Coordinator:
         current["wait_timed_out"] = current.get("status_revision", 0) <= after_revision and not current["terminal"]
         return current
 
+    def _drop_transient(self, tickets: str | list[str] | tuple[str, ...]) -> None:
+        values = [tickets] if isinstance(tickets, str) else list(tickets)
+        with self._lock:
+            for value in values:
+                self.payloads.pop(value, None)
+                self.pending_nonces.pop(value, None)
+
     def cancel(self, client_id: str, ticket: str) -> dict[str, Any]:
         try:
-            self.queue.cancel(client_id, ticket)
+            row = self.queue.cancel(client_id, ticket)
         except QueueError as exc:
             raise CoordinatorError(exc.code, status=404 if exc.code == "not_found" else 400) from None
+        if row.get("state") in TERMINAL:
+            self._drop_transient(ticket)
         self.wake.set()
         return self.status(client_id, ticket)
 
@@ -241,6 +250,8 @@ class Coordinator:
             raise CoordinatorError(exc.code, status=409) from None
         with self._lock:
             self.pending_nonces.pop(ticket, None)
+            if not launching:
+                self.payloads.pop(ticket, None)
         self.wake.set()
         return {"ok": True, "ticket": ticket, "decision": "approved" if launching else "denied"}
 
@@ -471,6 +482,9 @@ class Coordinator:
         while not self.stop_event.is_set():
             try:
                 self._expire_results()
+                expired_queued = self.queue.expire_queued()
+                if expired_queued:
+                    self._drop_transient(expired_queued)
                 active = self.queue.active()
                 if active is not None:
                     if active["state"] == "blocked_recovery":
@@ -487,10 +501,9 @@ class Coordinator:
                         continue
                     if active["state"] == "awaiting_approval":
                         expired = self.queue.expire_awaiting_approval()
+                        if expired:
+                            self._drop_transient(expired)
                         if active["ticket"] in expired:
-                            with self._lock:
-                                self.pending_nonces.pop(active["ticket"], None)
-                                self.payloads.pop(active["ticket"], None)
                             continue
                     if active["state"] == "launching":
                         self._run_active(active)
@@ -557,6 +570,7 @@ class Coordinator:
                 process_tree_empty=True,
                 release_evidence_status="never_acquired",
             )
+            self._drop_transient(ticket)
             return
         job_name = JOB_PREFIX + ticket
         try:

@@ -1,5 +1,5 @@
 {
-  "aggregate_sha256": "4f451e6c04d2afca4a9f6bf117977f6f9b551601c91bdfef95b88bca845ead51",
+  "aggregate_sha256": "6a9226969d88d3980ad5e3e76e10dc4b75e0d1e5eb4b093c20d574b537bb6125",
   "boundaries": {
     "contains_credentials": false,
     "contains_internal_evidence": false,
@@ -7,11 +7,11 @@
     "contains_model_weights": false,
     "pypi_publication_planned": false
   },
-  "bytes": 504350,
+  "bytes": 511467,
   "copyright_holder": "Omri Weil",
-  "created_at_utc": "2026-12-03T09:38:50.571538+00:00",
+  "created_at_utc": "2026-12-03T09:44:11.273642+00:00",
   "distribution": "local-ai-arbiter",
-  "file_count": 54,
+  "file_count": 55,
   "files": [
     {
       "bytes": 274,
@@ -124,9 +124,9 @@
       "sha256": "ef28b37f6818c7e188f1b2f2f57cd40421397d8a83337f2f1c800799dda0709d"
     },
     {
-      "bytes": 28415,
+      "bytes": 28985,
       "path": "cai_runtime/coordinator.py",
-      "sha256": "83e33f718065986fb2b5865561d45f87504f9be4d2ec9fa1a80433c4aa563b33"
+      "sha256": "eaa9f9c73c54e3a9248bd9de72c5bbed9b145a12846190b4dda4e828668696ca"
     },
     {
       "bytes": 3821,
@@ -149,9 +149,9 @@
       "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     {
-      "bytes": 101157,
+      "bytes": 102162,
       "path": "cai_runtime/queue.py",
-      "sha256": "0671c157a39898fdd74baa1f5f25152f0f2366a2bad5c83d799ca1247677ff82"
+      "sha256": "c2be030566c2144a7848602a42919101e496b37883d0eadaf26105c6532edf4e"
     },
     {
       "bytes": 25202,
@@ -247,6 +247,11 @@
       "bytes": 7389,
       "path": "tests/test_artifact_preflight_v011.py",
       "sha256": "58cde36f18f5432a2c1904551b27229888bb53ee81072e4022c349819e8196bc"
+    },
+    {
+      "bytes": 5542,
+      "path": "tests/test_cancellation_v011.py",
+      "sha256": "9c5ef397c99b519abc325cf50c511515f7504e4e20fa41a6594634f59ac38ae4"
     },
     {
       "bytes": 401,

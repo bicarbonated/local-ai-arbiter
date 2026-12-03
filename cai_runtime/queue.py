@@ -1176,11 +1176,12 @@ class Queue:
                 result["expected_worker_spec"] = spec
             return result
 
-    def _expire_queued(self, db: sqlite3.Connection) -> None:
+    def _expire_queued(self, db: sqlite3.Connection) -> list[str]:
         now = time.time()
         rows = db.execute(
             "SELECT ticket FROM requests WHERE state='queued' AND deadline<=?", (now,)
         ).fetchall()
+        expired: list[str] = []
         for row in rows:
             require_state_transition("queued", "expired")
             db.execute(
@@ -1189,6 +1190,12 @@ class Queue:
                 (now, row[0]),
             )
             self._event(db, row[0], "queue_expired")
+            expired.append(str(row[0]))
+        return expired
+
+    def expire_queued(self) -> list[str]:
+        with self._write() as db:
+            return self._expire_queued(db)
 
     def _expire_approval_pending(self, db: sqlite3.Connection) -> None:
         now = time.time()
@@ -1794,7 +1801,23 @@ class Queue:
                 raise QueueError("not_found")
             if row["state"] in TERMINAL:
                 return dict(row)
-            if row["state"] == "approval_pending":
+            if row["state"] == "awaiting_approval":
+                require_state_transition(row["state"], "cancelled")
+                db.execute(
+                    "UPDATE requests SET state='cancelled',cancel_requested=1,"
+                    "reason='client_cancelled',nonce_hash=NULL,"
+                    "approval_deadline=NULL,finished=?,resource_released=1,"
+                    "release_evidence_status='never_acquired' WHERE ticket=?",
+                    (time.time(), ticket),
+                )
+                self._release_lifecycle(
+                    db,
+                    holder_kind="v2_ticket",
+                    holder_id=ticket,
+                    process_tree_empty=True,
+                    release_evidence_status="never_acquired",
+                )
+            elif row["state"] == "approval_pending":
                 require_state_transition(row["state"], "cancelled")
                 db.execute(
                     "UPDATE requests SET state='cancelled',cancel_requested=1,"
