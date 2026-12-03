@@ -1,5 +1,5 @@
 {
-  "aggregate_sha256": "70859958d5c860dc0bfefcfe9542f03c5b0cf554a77c00aa211008c2dc33e2b5",
+  "aggregate_sha256": "0a01be2b71b99ca4a7354902cfd50b52edcdb83ac10293721b0883789931a21f",
   "boundaries": {
     "contains_credentials": false,
     "contains_internal_evidence": false,
@@ -7,11 +7,11 @@
     "contains_model_weights": false,
     "pypi_publication_planned": false
   },
-  "bytes": 440053,
+  "bytes": 444563,
   "copyright_holder": "Omri Weil",
-  "created_at_utc": "2026-12-03T09:10:29.315665+00:00",
+  "created_at_utc": "2026-12-03T09:14:40.451202+00:00",
   "distribution": "local-ai-arbiter",
-  "file_count": 50,
+  "file_count": 51,
   "files": [
     {
       "bytes": 274,
@@ -124,9 +124,9 @@
       "sha256": "3c57ee23c00110b75481b3f99810996d8bf389fe6afc8e59c492d542e35b6b8d"
     },
     {
-      "bytes": 18553,
+      "bytes": 19629,
       "path": "cai_runtime/coordinator.py",
-      "sha256": "ad42ba24492b9eefb76cf0d4a77c6f544a22fac301d663348112b38115e7e343"
+      "sha256": "6d4f973f6f6cd768559ef90139c0550a60fa554e9c23d31b9aa7b15b949ed7cb"
     },
     {
       "bytes": 1338,
@@ -262,6 +262,11 @@
       "bytes": 2661,
       "path": "tests/test_queue.py",
       "sha256": "9e276cc15aec0f22d329c661082803d0ab0b06e980a43516d89c5e3f8cb13ab2"
+    },
+    {
+      "bytes": 3434,
+      "path": "tests/test_reliability_v011.py",
+      "sha256": "96259d74f239313e9060c7dd9cc831f63c60d287ae9d8af1e1bbe4bbb5f629be"
     }
   ],
   "license": "Apache-2.0",

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import logging
 import secrets
 import threading
 import time
@@ -19,6 +20,25 @@ from .resources import ResourceError, check_resource_availability, probe_resourc
 VERSION = "0.1.0"
 PROTOCOL = "client-queue/1"
 JOB_PREFIX = "Local\\LocalAIArbiter-"
+LOG = logging.getLogger("local_ai_arbiter.coordinator")
+_DISPATCH_EXCEPTION_LOG_INTERVAL_SECONDS = 5.0
+
+
+def _capacity_wait_reason(code: str | None) -> str:
+    if code in {
+        "waiting_for_ram_capacity",
+        "waiting_for_vram_capacity",
+        "waiting_for_resource_probe",
+        "waiting_for_resource_policy",
+    }:
+        return str(code)
+    if code == "insufficient_free_ram":
+        return "waiting_for_ram_capacity"
+    if code == "insufficient_free_vram":
+        return "waiting_for_vram_capacity"
+    if isinstance(code, str) and "probe" in code:
+        return "waiting_for_resource_probe"
+    return "waiting_for_resource_policy"
 
 
 class CoordinatorError(RuntimeError):
@@ -57,6 +77,7 @@ class Coordinator:
         self.wake = threading.Event()
         self.thread: threading.Thread | None = None
         self._lock = threading.RLock()
+        self._last_dispatch_exception_log = 0.0
 
     def start(self) -> None:
         if self.thread is not None and self.thread.is_alive():
@@ -258,13 +279,13 @@ class Coordinator:
         try:
             check_resource_availability(model, governance_for_snapshot(snapshot), snapshot)
         except ResourceError as exc:
-            return False, str(exc)
+            return False, _capacity_wait_reason(str(exc))
         profile = model["resource_profile"]
         if profile.get("minimum_free_ram_enforcement") == "queue_until_minimum_free_ram" and snapshot.available_ram_bytes < profile["minimum_free_ram_bytes"]:
-            return False, "insufficient_free_ram"
+            return False, "waiting_for_ram_capacity"
         if profile["gpu_required"] and profile["vram_enforcement"] == "queue_until_minimum_free_vram":
             if snapshot.free_vram_bytes is None or snapshot.free_vram_bytes < profile["minimum_free_vram_bytes"]:
-                return False, "insufficient_free_vram"
+                return False, "waiting_for_vram_capacity"
         return True, None
 
     def _dispatch_loop(self) -> None:
@@ -299,7 +320,10 @@ class Coordinator:
                     continue
                 ready, reason = self._capacity_ready(model)
                 if not ready:
-                    self.queue.mark_queued_wait(head["ticket"], reason=reason or "resource_capacity_unavailable")
+                    self.queue.mark_queued_wait(
+                        head["ticket"],
+                        reason=_capacity_wait_reason(reason),
+                    )
                     self.wake.wait(1.0)
                     self.wake.clear()
                     continue
@@ -312,6 +336,10 @@ class Coordinator:
                             self.pending_nonces[claimed["ticket"]] = claimed["prompt_nonce"]
                 self.wake.set()
             except Exception:
+                now = time.monotonic()
+                if now - self._last_dispatch_exception_log >= _DISPATCH_EXCEPTION_LOG_INTERVAL_SECONDS:
+                    self._last_dispatch_exception_log = now
+                    LOG.exception("Dispatcher iteration failed")
                 self.wake.wait(0.5)
                 self.wake.clear()
 
