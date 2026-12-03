@@ -3,10 +3,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import subprocess
 import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+SCAN_EXCLUDED_PARTS = {".git", ".workstreams", ".venv", "__pycache__", "logs", "artifacts"}
 
 
 def test_public_identity_and_license() -> None:
@@ -26,6 +28,8 @@ def test_no_internal_state_or_private_machine_paths() -> None:
     transport_artifacts = [path for path in (ROOT / "artifacts").rglob("*") if path.is_file()] if (ROOT / "artifacts").exists() else []
     assert all(re.fullmatch(r"ps_[0-9a-f]{32}\.txt", path.name) for path in transport_logs)
     assert transport_artifacts == []
+    tracked_workstreams = subprocess.check_output(["git", "ls-files", "--", ".workstreams"], cwd=ROOT, text=True).strip()
+    assert tracked_workstreams == ""
     forbidden = [
         "C:" + "\\Users\\" + "user",
         "Saffron_" + "AI" + "Runtime" + "Control",
@@ -34,7 +38,7 @@ def test_no_internal_state_or_private_machine_paths() -> None:
     ]
     hits = []
     for path in ROOT.rglob("*"):
-        if not path.is_file() or any(part in {".venv", "__pycache__", "logs", "artifacts"} for part in path.parts):
+        if not path.is_file() or any(part in SCAN_EXCLUDED_PARTS for part in path.parts):
             continue
         if path.suffix.lower() not in {".py", ".md", ".json", ".toml", ".yml", ".yaml", ".txt"}:
             continue
@@ -70,7 +74,7 @@ def test_high_confidence_secret_patterns_absent() -> None:
     ]
     hits = []
     for path in ROOT.rglob("*"):
-        if not path.is_file() or any(part in {".venv", "__pycache__", "logs", "artifacts"} for part in path.parts):
+        if not path.is_file() or any(part in SCAN_EXCLUDED_PARTS for part in path.parts):
             continue
         text = path.read_bytes().decode("utf-8", errors="ignore")
         for pattern in patterns:

@@ -28,3 +28,4 @@ Thumbs.db
 .local-ai-arbiter/
 /logs/
 /artifacts/
+/.workstreams/

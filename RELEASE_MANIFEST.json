@@ -1,5 +1,5 @@
 {
-  "aggregate_sha256": "5b65addaf08641add9b3a4a0dc8dfb8feda9bb26b5b444e6930d443eebd84758",
+  "aggregate_sha256": "70859958d5c860dc0bfefcfe9542f03c5b0cf554a77c00aa211008c2dc33e2b5",
   "boundaries": {
     "contains_credentials": false,
     "contains_internal_evidence": false,
@@ -7,9 +7,9 @@
     "contains_model_weights": false,
     "pypi_publication_planned": false
   },
-  "bytes": 439624,
+  "bytes": 440053,
   "copyright_holder": "Omri Weil",
-  "created_at_utc": "2026-12-02T17:21:53.965650+00:00",
+  "created_at_utc": "2026-12-03T09:10:29.315665+00:00",
   "distribution": "local-ai-arbiter",
   "file_count": 50,
   "files": [
@@ -34,14 +34,14 @@
       "sha256": "7028ed45e66111cb00ca31be04facc24c408de49cb148f4cb62399927afb33fe"
     },
     {
-      "bytes": 279,
+      "bytes": 294,
       "path": ".gitignore",
-      "sha256": "fa05df1d354fa4dbc7a17c3707dc2c83603ec96fa06a062c4f3e92343e01b5a5"
+      "sha256": "d8328dfc6046ece609f4665672a74c9735998b06665a34c823df2d6f59a01966"
     },
     {
-      "bytes": 939,
+      "bytes": 1136,
       "path": "AGENTS.md",
-      "sha256": "06061f83bb130be39255870debbe4c6d1a013227f506ec8595fd2f424d56c99e"
+      "sha256": "b637795c7c8ce352472ff5134c7592bb6014db9f8a86143c3bc14a70d6efe845"
     },
     {
       "bytes": 1068,
@@ -254,9 +254,9 @@
       "sha256": "c9026c6563da6623e3ccd3d1ad94043cf505f348c646eb55444081a1694aaba1"
     },
     {
-      "bytes": 5437,
+      "bytes": 5654,
       "path": "tests/test_public_hygiene.py",
-      "sha256": "9104e7fd3f8301e361ba4ac9f5082ca857b602e74f5e07fc62c8e04ecd2f9a73"
+      "sha256": "81445e5403189dd766ed6701599bd79f3565cd534cd69701e51eee5c30127ea4"
     },
     {
       "bytes": 2661,
