@@ -1,5 +1,5 @@
 {
-  "aggregate_sha256": "0a01be2b71b99ca4a7354902cfd50b52edcdb83ac10293721b0883789931a21f",
+  "aggregate_sha256": "0cf25c2fea872fc85bf18452ac79a581d666f4a3a1b31c924c98417b36744492",
   "boundaries": {
     "contains_credentials": false,
     "contains_internal_evidence": false,
@@ -7,11 +7,11 @@
     "contains_model_weights": false,
     "pypi_publication_planned": false
   },
-  "bytes": 444563,
+  "bytes": 469186,
   "copyright_holder": "Omri Weil",
-  "created_at_utc": "2026-12-03T09:14:40.451202+00:00",
+  "created_at_utc": "2026-12-03T09:22:43.475499+00:00",
   "distribution": "local-ai-arbiter",
-  "file_count": 51,
+  "file_count": 52,
   "files": [
     {
       "bytes": 274,
@@ -109,14 +109,14 @@
       "sha256": "cba612c957c16177fa3221c1952f49508582ea48838de6540cd9c60c7ae3b374"
     },
     {
-      "bytes": 5604,
+      "bytes": 5716,
       "path": "cai_runtime/cli.py",
-      "sha256": "e0dbc71c9f9067b26057b84a6d7820ce4589c6bcbbbd1a87a83a78e4b879f22d"
+      "sha256": "82696633eecd665d3cddc9066091c8d7c4a806e1aa82532f8d0ff8215d6d054f"
     },
     {
-      "bytes": 11802,
+      "bytes": 11972,
       "path": "cai_runtime/client.py",
-      "sha256": "072aa57328ece6a28fe62568917ca67f0fbc2bbb598abe899caa13cfd87e0fb3"
+      "sha256": "6e81da9930d23712e6ebd00cbce22f3bd9777692c0c3fe75a1d3d77a070a893b"
     },
     {
       "bytes": 23629,
@@ -124,9 +124,9 @@
       "sha256": "3c57ee23c00110b75481b3f99810996d8bf389fe6afc8e59c492d542e35b6b8d"
     },
     {
-      "bytes": 19629,
+      "bytes": 26032,
       "path": "cai_runtime/coordinator.py",
-      "sha256": "6d4f973f6f6cd768559ef90139c0550a60fa554e9c23d31b9aa7b15b949ed7cb"
+      "sha256": "782b269e49db6890b25ea9c418a09e24afeed6a45bb8e583799a2c8fe5d828d6"
     },
     {
       "bytes": 1338,
@@ -144,14 +144,14 @@
       "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     },
     {
-      "bytes": 99057,
+      "bytes": 101157,
       "path": "cai_runtime/queue.py",
-      "sha256": "e199d83fe3727d20eb6b7a3d0df30a981cc7dbdf91debc26900eb2e174dab8e0"
+      "sha256": "0671c157a39898fdd74baa1f5f25152f0f2366a2bad5c83d799ca1247677ff82"
     },
     {
-      "bytes": 18361,
+      "bytes": 19103,
       "path": "cai_runtime/recovery.py",
-      "sha256": "41ce11f81349406add8dba656293d561000f64645d30b0bc91dda152e1812fef"
+      "sha256": "221563ac5e162c6ae291dd5ca7073cbed1d344390c4acd56062766f94dc2e6b3"
     },
     {
       "bytes": 11871,
@@ -164,9 +164,9 @@
       "sha256": "fac2f2c0bd138858f8d6f487543832a924cf5918e8c3f5f8b35f7e43b741dcee"
     },
     {
-      "bytes": 11682,
+      "bytes": 11793,
       "path": "cai_runtime/server.py",
-      "sha256": "9c63957cc5ba0eb266ac252591f313860fe0416906fb49f317a79b6aba7cb1c6"
+      "sha256": "1e4993d6808750ca56b5b7e38ea953a57dec0a2b0988499f0fc50abf2dbc79f0"
     },
     {
       "bytes": 9828,
@@ -262,6 +262,11 @@
       "bytes": 2661,
       "path": "tests/test_queue.py",
       "sha256": "9e276cc15aec0f22d329c661082803d0ab0b06e980a43516d89c5e3f8cb13ab2"
+    },
+    {
+      "bytes": 14985,
+      "path": "tests/test_recovery_v011.py",
+      "sha256": "cb2f58081d09494b14f2595acd70378fe1dbdf72c65e8cbecbc79364c7e4dd40"
     },
     {
       "bytes": 3434,

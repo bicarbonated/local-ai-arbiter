@@ -4,6 +4,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import logging
+import os
+import re
 import secrets
 import threading
 import time
@@ -15,6 +17,13 @@ from .configuration import canonical_json, governance_for_snapshot, load_install
 from .paths import AppPaths
 from .process import WorkerTree
 from .queue import TERMINAL, Queue, QueueError
+from .recovery import (
+    ExpectedWorkerSpec,
+    ProcessIdentity,
+    RecoveryController,
+    capture_process_identity,
+    default_recovery_controller,
+)
 from .resources import ResourceError, check_resource_availability, probe_resource_snapshot
 
 VERSION = "0.1.0"
@@ -55,7 +64,18 @@ class _ResultEntry:
 
 
 class Coordinator:
-    def __init__(self, paths: AppPaths):
+    def __init__(
+        self,
+        paths: AppPaths,
+        *,
+        recovery_controller: RecoveryController | None = None,
+        recovery_interval_seconds: float = 1.0,
+        recovery_empty_confirmations: int = 3,
+    ):
+        if not 0.01 <= float(recovery_interval_seconds) <= 60.0:
+            raise ValueError("invalid_recovery_interval")
+        if type(recovery_empty_confirmations) is not int or not 2 <= recovery_empty_confirmations <= 10:
+            raise ValueError("invalid_recovery_empty_confirmations")
         self.paths = paths
         self.config, self.secrets = load_installation(paths)
         queue_cfg = self.config["queue"]
@@ -78,6 +98,12 @@ class Coordinator:
         self.thread: threading.Thread | None = None
         self._lock = threading.RLock()
         self._last_dispatch_exception_log = 0.0
+        self.recovery_controller = recovery_controller or default_recovery_controller()
+        self.recovery_interval_seconds = float(recovery_interval_seconds)
+        self.recovery_empty_confirmations = recovery_empty_confirmations
+        self.recovery_evidence: dict[str, dict[str, Any]] = {}
+        self._recovery_absence_counts: dict[str, int] = {}
+        self._last_recovery_check: dict[str, float] = {}
 
     def start(self) -> None:
         if self.thread is not None and self.thread.is_alive():
@@ -272,7 +298,110 @@ class Coordinator:
         return {"ok": True, "models": models}
 
     def owner_status(self) -> dict[str, Any]:
-        return {"ok": True, "service": self.service_liveness(), "readiness": self.dispatcher_readiness(), "queue": self.queue.snapshot(), "models": len(self.config["models"]), "clients": len(self.config["clients"]), "approval_mode": self.config["approval"]["mode"]}
+        with self._lock:
+            recovery = copy.deepcopy(self.recovery_evidence)
+        return {
+            "ok": True,
+            "service": self.service_liveness(),
+            "readiness": self.dispatcher_readiness(),
+            "queue": self.queue.snapshot(),
+            "models": len(self.config["models"]),
+            "clients": len(self.config["clients"]),
+            "approval_mode": self.config["approval"]["mode"],
+            "recovery": recovery,
+        }
+
+    @staticmethod
+    def _bounded_recovery_reason(value: Any, fallback: str) -> str:
+        if isinstance(value, str) and re.fullmatch(r"[a-z0-9_]{1,96}", value):
+            return value
+        return fallback
+
+    def _expected_worker_spec(self, python: str) -> ExpectedWorkerSpec:
+        parent = capture_process_identity(os.getpid())
+        return ExpectedWorkerSpec.create(
+            parent,
+            str(Path(python).resolve(strict=True)),
+            ("-I", "-S", "-B", str(self.worker.bootstrap)),
+        )
+
+    def _store_recovery_evidence(self, ticket: str, evidence: dict[str, Any]) -> None:
+        with self._lock:
+            self.recovery_evidence[ticket] = copy.deepcopy(evidence)
+
+    def _reconcile_blocked(self, ticket: str, *, source: str) -> dict[str, Any]:
+        if source not in {"automatic", "owner"}:
+            raise ValueError("invalid_recovery_source")
+        try:
+            row = self.queue.get_internal(ticket)
+        except QueueError as exc:
+            raise CoordinatorError(exc.code, status=404 if exc.code == "not_found" else 409) from None
+        if row.get("state") != "blocked_recovery":
+            raise CoordinatorError("blocked_recovery_not_active", status=409)
+        identity = ProcessIdentity.from_value(row.get("worker_identity"))
+        spec = ExpectedWorkerSpec.from_value(row.get("expected_worker_spec"))
+        observation = self.recovery_controller.observe(row.get("job_name"), identity)
+        evidence: dict[str, Any] = {
+            "source": source,
+            "observed_at_unix": time.time(),
+            "observation": observation.to_dict(),
+            "expected_worker_observation": None,
+            "absence_confirmations": 0,
+            "required_absence_confirmations": self.recovery_empty_confirmations,
+            "released": False,
+        }
+        release_reason = None
+        retain_reason = self._bounded_recovery_reason(
+            observation.reason_code, "recovery_observation_unknown"
+        )
+        if observation.tree_empty_verified:
+            release_reason = f"{source}_recovery_verified_empty"
+        elif identity is None and spec is not None and observation.state == "unknown":
+            expected = self.recovery_controller.observe_expected_workers(spec)
+            evidence["expected_worker_observation"] = expected.to_dict()
+            if expected.state == "empty":
+                count = self._recovery_absence_counts.get(ticket, 0) + 1
+                self._recovery_absence_counts[ticket] = count
+                evidence["absence_confirmations"] = count
+                if count >= self.recovery_empty_confirmations:
+                    release_reason = f"{source}_expected_worker_absent_verified"
+                else:
+                    retain_reason = "expected_worker_absence_confirmation_pending"
+            else:
+                self._recovery_absence_counts.pop(ticket, None)
+                retain_reason = self._bounded_recovery_reason(
+                    expected.reason_code, "expected_worker_observation_unknown"
+                )
+        else:
+            self._recovery_absence_counts.pop(ticket, None)
+        if release_reason is not None:
+            updated = self.queue.reconcile_blocked_recovery(
+                ticket,
+                process_tree_empty=True,
+                reason_code=release_reason,
+            )
+            self._recovery_absence_counts.pop(ticket, None)
+            evidence["released"] = True
+            evidence["release_reason"] = release_reason
+        else:
+            updated = self.queue.reconcile_blocked_recovery(
+                ticket,
+                process_tree_empty=False,
+                reason_code=retain_reason,
+            )
+            evidence["retain_reason"] = retain_reason
+        self._store_recovery_evidence(ticket, evidence)
+        self.wake.set()
+        return {
+            "ok": True,
+            "ticket": ticket,
+            "state": updated["state"],
+            "released": bool(evidence["released"]),
+            "recovery": copy.deepcopy(evidence),
+        }
+
+    def reconcile(self, ticket: str) -> dict[str, Any]:
+        return self._reconcile_blocked(ticket, source="owner")
 
     def _capacity_ready(self, model: dict[str, Any]) -> tuple[bool, str | None]:
         snapshot = probe_resource_snapshot()
@@ -294,6 +423,18 @@ class Coordinator:
                 self._expire_results()
                 active = self.queue.active()
                 if active is not None:
+                    if active["state"] == "blocked_recovery":
+                        ticket = active["ticket"]
+                        now = time.monotonic()
+                        last = self._last_recovery_check.get(ticket, 0.0)
+                        if now - last >= self.recovery_interval_seconds:
+                            self._last_recovery_check[ticket] = now
+                            result = self._reconcile_blocked(ticket, source="automatic")
+                            if result["released"]:
+                                continue
+                        self.wake.wait(min(0.25, self.recovery_interval_seconds))
+                        self.wake.clear()
+                        continue
                     if active["state"] == "awaiting_approval":
                         expired = self.queue.expire_awaiting_approval()
                         if active["ticket"] in expired:
@@ -353,7 +494,12 @@ class Coordinator:
         model = copy.deepcopy(self.config["models"][row["model_id"]])
         job_name = JOB_PREFIX + ticket
         try:
-            self.queue.prepare_launch(ticket, job_name)
+            expected_worker_spec = self._expected_worker_spec(model["python"])
+            self.queue.prepare_launch(
+                ticket,
+                job_name,
+                expected_worker_spec=expected_worker_spec.to_dict(),
+            )
             envelope = {
                 "model": model,
                 "operation": row["operation"],

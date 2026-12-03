@@ -59,6 +59,25 @@ class ExpectedWorkerSpec:
     minimum_creation_time_100ns: int
 
     @classmethod
+    def create(
+        cls,
+        parent_identity: ProcessIdentity,
+        executable_path: str,
+        command_tokens: tuple[str, ...],
+    ) -> ExpectedWorkerSpec:
+        tokens = tuple(command_tokens)
+        candidate = cls(
+            parent_identity=parent_identity,
+            executable_path=str(executable_path),
+            command_tokens=tokens,
+            command_tokens_sha256=_canonical_tokens_sha256(tokens),
+            minimum_creation_time_100ns=parent_identity.creation_time_100ns,
+        )
+        if cls.from_value(candidate.to_dict()) is None:
+            raise ValueError("expected_worker_spec_invalid")
+        return candidate
+
+    @classmethod
     def from_value(cls, value: Any) -> ExpectedWorkerSpec | None:
         if not isinstance(value, dict):
             return None
@@ -340,10 +359,20 @@ class WindowsRecoveryObserver:
             "executable_path=$row.ExecutablePath;command_line=$row.CommandLine;creation_time_100ns=$created}});"
             "$out|ConvertTo-Json -Compress -Depth 4"
         )
+        system_root = Path(
+            os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
+        )
+        powershell = (
+            system_root
+            / "System32"
+            / "WindowsPowerShell"
+            / "v1.0"
+            / "powershell.exe"
+        )
         try:
             completed = subprocess.run(
                 [
-                    "powershell.exe",
+                    str(powershell),
                     "-NoLogo",
                     "-NoProfile",
                     "-NonInteractive",
@@ -451,12 +480,6 @@ class WindowsRecoveryObserver:
                 process_identity_matches=identity_matches,
             )
         if identity is None:
-            if job_name is not None:
-                return RecoveryObservation(
-                    "empty",
-                    "job_missing_verified_empty",
-                    process_identity_matches=None,
-                )
             return RecoveryObservation(
                 "unknown", "job_missing_process_identity_unavailable"
             )

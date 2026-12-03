@@ -203,15 +203,17 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v2/admin/status" and method == "GET":
             self._write(200, self.coordinator.owner_status())
             return
-        match = re.fullmatch(r"/v2/admin/requests/([0-9a-f]{32})/(approve|deny|force-eject)", path)
+        match = re.fullmatch(r"/v2/admin/requests/([0-9a-f]{32})/(approve|deny|force-eject|reconcile)", path)
         if match and method == "POST":
             ticket, action = match.groups()
             if action == "approve":
                 value = self.coordinator.approve(ticket, True)
             elif action == "deny":
                 value = self.coordinator.approve(ticket, False)
-            else:
+            elif action == "force-eject":
                 value = self.coordinator.force_eject(ticket)
+            else:
+                value = self.coordinator.reconcile(ticket)
             self._write(200 if value.get("ok") else 409, value)
             return
         raise CoordinatorError("route_not_found", status=404)

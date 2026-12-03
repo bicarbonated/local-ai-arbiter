@@ -52,7 +52,7 @@ def parser() -> argparse.ArgumentParser:
     credential.add_argument("path", type=Path)
     owner_parser = commands.add_parser("owner", help="Use the local owner-control API.").add_subparsers(dest="owner_command", required=True)
     owner_parser.add_parser("status")
-    for name in ("approve", "deny", "force-eject"):
+    for name in ("approve", "deny", "force-eject", "reconcile"):
         action = owner_parser.add_parser(name)
         action.add_argument("ticket")
     return result
@@ -94,8 +94,10 @@ def run(argv: list[str] | None = None) -> int:
             emit(control.approve(args.ticket))
         elif args.owner_command == "deny":
             emit(control.deny(args.ticket))
-        else:
+        elif args.owner_command == "force-eject":
             emit(control.force_eject(args.ticket))
+        else:
+            emit(control.reconcile(args.ticket))
         return 0
     raise ConfigurationError("unsupported_command")
 

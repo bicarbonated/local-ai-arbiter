@@ -14,6 +14,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
+from .recovery import ExpectedWorkerSpec
 from .worker_diagnostics import (
     CONTEXT_SCHEMA,
     diagnostic_sha256,
@@ -167,6 +168,7 @@ class Queue:
               force_eject_requested INTEGER NOT NULL DEFAULT 0,
               worker_pid INTEGER,
               job_name TEXT, worker_identity_json TEXT,
+              expected_worker_spec_json TEXT,
               diagnostic_json TEXT, diagnostic_sha256 TEXT,
               recovery_protocol_version INTEGER NOT NULL DEFAULT 0,
               status_revision INTEGER NOT NULL DEFAULT 0,
@@ -213,6 +215,8 @@ class Queue:
                 db.execute("ALTER TABLE requests ADD COLUMN linked_lease_id TEXT")
             if "worker_identity_json" not in columns:
                 db.execute("ALTER TABLE requests ADD COLUMN worker_identity_json TEXT")
+            if "expected_worker_spec_json" not in columns:
+                db.execute("ALTER TABLE requests ADD COLUMN expected_worker_spec_json TEXT")
             if "diagnostic_json" not in columns:
                 db.execute("ALTER TABLE requests ADD COLUMN diagnostic_json TEXT")
             if "diagnostic_sha256" not in columns:
@@ -317,6 +321,33 @@ class Queue:
     @staticmethod
     def _lifecycle_row(db: sqlite3.Connection) -> sqlite3.Row | None:
         return db.execute("SELECT * FROM lifecycle_authority WHERE slot=1").fetchone()
+
+    @staticmethod
+    def _encode_expected_worker_spec(value: Any) -> str:
+        spec = ExpectedWorkerSpec.from_value(value)
+        if spec is None:
+            raise QueueError("expected_worker_spec_invalid")
+        raw = json.dumps(
+            spec.to_dict(),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+        if len(raw.encode("utf-8")) > 16384:
+            raise QueueError("expected_worker_spec_too_large")
+        return raw
+
+    @staticmethod
+    def _decode_expected_worker_spec(value: Any) -> dict[str, Any] | None:
+        if not value:
+            return None
+        try:
+            decoded = json.loads(value)
+        except (TypeError, ValueError):
+            return None
+        spec = ExpectedWorkerSpec.from_value(decoded)
+        return None if spec is None else spec.to_dict()
 
     @staticmethod
     def _ticket_lifecycle_metadata(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
@@ -814,6 +845,7 @@ class Queue:
         result.pop("queue_order", None)
         result.pop("request_metadata_json", None)
         result.pop("linked_lease_id", None)
+        result.pop("expected_worker_spec_json", None)
         raw = result.pop("worker_identity_json", None)
         if raw:
             try:
@@ -1129,6 +1161,19 @@ class Queue:
             result["request_metadata"] = self._decode_request_metadata(
                 result.pop("request_metadata_json", None)
             )
+            identity_raw = result.pop("worker_identity_json", None)
+            if identity_raw:
+                try:
+                    identity = json.loads(identity_raw)
+                except (TypeError, ValueError):
+                    identity = None
+                if isinstance(identity, dict):
+                    result["worker_identity"] = identity
+            spec = self._decode_expected_worker_spec(
+                result.pop("expected_worker_spec_json", None)
+            )
+            if spec is not None:
+                result["expected_worker_spec"] = spec
             return result
 
     def _expire_queued(self, db: sqlite3.Connection) -> None:
@@ -1633,9 +1678,16 @@ class Queue:
             self._event(db, ticket, reason)
             return state == "launching"
 
-    def prepare_launch(self, ticket: str, job_name: str) -> None:
+    def prepare_launch(
+        self,
+        ticket: str,
+        job_name: str,
+        *,
+        expected_worker_spec: dict[str, Any],
+    ) -> None:
         if job_name != "Local\\LocalAIArbiter-" + ticket:
             raise QueueError("invalid_job_identity")
+        encoded_spec = self._encode_expected_worker_spec(expected_worker_spec)
         with self._write() as db:
             row = db.execute("SELECT * FROM requests WHERE ticket=?", (ticket,)).fetchone()
             if (
@@ -1647,8 +1699,9 @@ class Queue:
             ):
                 raise QueueError("launch_cancelled_or_not_approved")
             db.execute(
-                "UPDATE requests SET job_name=?,reason='launch_prepared' WHERE ticket=?",
-                (job_name, ticket),
+                "UPDATE requests SET job_name=?,expected_worker_spec_json=?,"
+                "reason='launch_prepared' WHERE ticket=?",
+                (job_name, encoded_spec, ticket),
             )
             updated = db.execute("SELECT * FROM requests WHERE ticket=?", (ticket,)).fetchone()
             self._update_lifecycle(
@@ -1889,7 +1942,8 @@ class Queue:
             else:
                 db.execute(
                     "UPDATE requests SET state=?,reason=?,finished=?,worker_pid=NULL,"
-                    "job_name=NULL,worker_identity_json=NULL,diagnostic_json=?,"
+                    "job_name=NULL,worker_identity_json=NULL,expected_worker_spec_json=NULL,"
+                    "diagnostic_json=?,"
                     "diagnostic_sha256=?,result_available=? WHERE ticket=?",
                     (
                         state,
@@ -2098,7 +2152,8 @@ class Queue:
                 return self._public_row(updated)
             require_state_transition(row["state"], "ejected")
             db.execute(
-                "UPDATE requests SET state='ejected',reason=?,finished=?,worker_pid=NULL,job_name=NULL,worker_identity_json=NULL WHERE ticket=?",
+                "UPDATE requests SET state='ejected',reason=?,finished=?,worker_pid=NULL,"
+                "job_name=NULL,worker_identity_json=NULL,expected_worker_spec_json=NULL WHERE ticket=?",
                 (reason_code, time.time(), ticket),
             )
             self._release_lifecycle(

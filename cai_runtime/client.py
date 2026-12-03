@@ -254,3 +254,6 @@ class OwnerControl:
 
     def force_eject(self, ticket: str) -> dict[str, Any]:
         return self._request("POST", "/v2/admin/requests/" + urllib.parse.quote(ticket, safe="") + "/force-eject")
+
+    def reconcile(self, ticket: str) -> dict[str, Any]:
+        return self._request("POST", "/v2/admin/requests/" + urllib.parse.quote(ticket, safe="") + "/reconcile")
