@@ -196,6 +196,7 @@ class Coordinator:
             with self._lock:
                 self.payloads[row["ticket"]] = copy.deepcopy(payload)
             self.wake.set()
+        self._sweep_terminal_transients()
         return self.status(client_id, row["ticket"])
 
     def lookup(self, client_id: str, request_id: str) -> dict[str, Any]:
@@ -228,6 +229,21 @@ class Coordinator:
             for value in values:
                 self.payloads.pop(value, None)
                 self.pending_nonces.pop(value, None)
+
+    def _sweep_terminal_transients(self) -> None:
+        with self._lock:
+            tickets = set(self.payloads) | set(self.pending_nonces)
+        terminal: list[str] = []
+        for ticket in tickets:
+            try:
+                row = self.queue.get_internal(ticket)
+            except QueueError:
+                terminal.append(ticket)
+                continue
+            if row.get("state") in TERMINAL:
+                terminal.append(ticket)
+        if terminal:
+            self._drop_transient(terminal)
 
     def cancel(self, client_id: str, ticket: str) -> dict[str, Any]:
         try:
@@ -465,9 +481,11 @@ class Coordinator:
         return self._reconcile_blocked(ticket, source="owner")
 
     def _capacity_ready(self, model: dict[str, Any]) -> tuple[bool, str | None]:
-        snapshot = probe_resource_snapshot()
         try:
-            check_resource_availability(model, governance_for_snapshot(snapshot), snapshot)
+            snapshot = probe_resource_snapshot()
+            check_resource_availability(
+                model, governance_for_snapshot(snapshot), snapshot
+            )
         except ResourceError as exc:
             return False, _capacity_wait_reason(str(exc))
         profile = model["resource_profile"]
@@ -482,6 +500,7 @@ class Coordinator:
         while not self.stop_event.is_set():
             try:
                 self._expire_results()
+                self._sweep_terminal_transients()
                 expired_queued = self.queue.expire_queued()
                 if expired_queued:
                     self._drop_transient(expired_queued)

@@ -167,11 +167,11 @@ def _transaction_entries(paths: AppPaths, value: Any) -> list[dict[str, Any]]:
 
 def _cleanup_transaction_files(paths: AppPaths, entries: list[dict[str, Any]], journal: Path) -> None:
     directories: set[Path] = set()
+    journal.unlink(missing_ok=True)
     for entry in entries:
         entry["stage"].unlink(missing_ok=True)
         entry["backup"].unlink(missing_ok=True)
         directories.add(entry["stage"].parent)
-    journal.unlink(missing_ok=True)
     for directory in directories:
         shutil.rmtree(directory, ignore_errors=True)
     root = _transaction_root(paths)
@@ -179,6 +179,26 @@ def _cleanup_transaction_files(paths: AppPaths, entries: list[dict[str, Any]], j
         root.rmdir()
     except OSError:
         pass
+
+
+def _restore_transaction_backup(
+    backup: Path, target: Path, *, private: bool
+) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(
+        prefix=target.name + ".", suffix=".rollback.tmp", dir=target.parent
+    )
+    temp_path = Path(temporary)
+    try:
+        with backup.open("rb") as source, os.fdopen(fd, "wb") as destination:
+            shutil.copyfileobj(source, destination, length=1024 * 1024)
+            destination.flush()
+            os.fsync(destination.fileno())
+        if private:
+            harden_private_file(temp_path)
+        _replace_transaction_file(temp_path, target)
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 
 def _rollback_configuration_transaction(paths: AppPaths, value: dict[str, Any]) -> None:
@@ -192,9 +212,9 @@ def _rollback_configuration_transaction(paths: AppPaths, value: dict[str, Any]) 
             if entry["existed"]:
                 if not backup.is_file():
                     raise OSError("transaction_backup_missing")
-                os.replace(backup, target)
-                if entry["private"]:
-                    harden_private_file(target)
+                _restore_transaction_backup(
+                    backup, target, private=bool(entry["private"])
+                )
             else:
                 target.unlink(missing_ok=True)
         except (OSError, ConfigurationError) as exc:
